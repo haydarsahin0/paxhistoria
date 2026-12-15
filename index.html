@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#15120e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="description" content="Kürsü — gerçek partiler ve liderlerle, yapay zekâ destekli siyaset ve ülke yönetimi simülasyonu.">
+  <title>Kürsü — Siyaset Simülasyonu</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' fill='%23a3271e'/%3E%3Cg fill='none' stroke='%23f6e9d0' stroke-width='3' stroke-linejoin='round'%3E%3Cpath d='M12 15h24l-4 7H16z'/%3E%3Cpath d='M18 22l2 15h8l2-15M12 40h24'/%3E%3C/g%3E%3C/svg%3E">
+  <link rel="preload" href="assets/fonts/OldStandard-Bold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/IBMPlexSansCondensed-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="loading-screen" id="loading"><div>KÜRSÜ<small>DOSYALAR AÇILIYOR…</small></div></div>
+
+  <header id="topbar">
+    <div class="brand" id="brand"></div>
+    <nav class="nav" id="nav">
+      <button data-panel="parties" data-ic="flag"><span class="t">Partiler</span></button>
+      <button data-panel="parliament" data-ic="columns"><span class="t">Meclis</span></button>
+      <button data-panel="people" data-ic="people"><span class="t">Halk</span></button>
+      <button data-panel="economy" data-ic="chart"><span class="t">Ekonomi</span></button>
+      <button data-panel="diplomacy" data-ic="globe"><span class="t">Diplomasi</span></button>
+      <button data-panel="news" data-ic="paper"><span class="t">Gazete</span></button>
+    </nav>
+    <div class="res">
+      <span class="pill" title="Siyasi sermaye: kararlar, kanun teklifleri ve diplomasi bunu harcar" data-ic="scale"><span><span class="l">Sermaye</span><b id="pcVal">0</b></span></span>
+      <span class="pill hide-sm" title="Parti kasası (milyon)" data-ic="coin"><span><span class="l">Kasa</span><b id="fundsVal">0</b></span></span>
+      <button class="icon-btn" id="settingsBtn" title="Yapay zekâ ayarları" data-ic="gear"></button>
+      <button class="icon-btn" id="menuBtn" title="Oyun menüsü" data-ic="menu"></button>
+      <span class="me-badge" id="meBadge"></span>
+    </div>
+  </header>
+
+  <div id="map"></div>
+  <div id="tooltip" class="hidden"></div>
+
+  <div id="datebox">
+    <button class="icon-btn" id="focusBtn" title="Ülkeye odaklan" data-ic="target"></button>
+    <div class="cal" id="dateVal"></div>
+    <button id="nextBtn" title="Ayı kapat ve sonraki aya geç">Sonraki ay<small>AYI KAPAT</small></button>
+  </div>
+
+  <aside id="status">
+    <header id="statusHead"><span>Kamuoyu</span><span class="muted small mono" id="statusToggle">▾</span></header>
+    <div class="body" id="statusBody"></div>
+  </aside>
+
+  <div id="modes"></div>
+  <div id="legendBox" class="hidden"></div>
+
+  <div id="dock">
+    <button data-panel="chats" title="Görüşmeler" data-ic="chat"><small>Görüşme</small></button>
+    <button data-panel="actions" title="Eylemler" data-ic="megaphone"><span class="cnt hidden" id="actCnt">0</span><small>Eylem</small></button>
+    <button data-panel="government" title="Hükümet" data-ic="building"><small>Hükümet</small></button>
+    <button id="searchBtn" title="Ara" data-ic="search"><small>Ara</small></button>
+  </div>
+
+  <section id="sheet" class="hidden">
+    <div class="doc-head"><div class="grow"><div class="kicker" id="sheetKicker"></div><h2 id="sheetTitle"></h2></div><button class="close" id="sheetClose" title="Kapat">✕</button></div>
+    <div class="content" id="sheetContent"></div>
+    <footer id="sheetFooter" class="hidden"></footer>
+  </section>
+
+  <aside id="info" class="hidden"></aside>
+  <div id="modal" class="hidden"></div>
+  <div id="toasts"></div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
