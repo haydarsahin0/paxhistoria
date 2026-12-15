@@ -529,16 +529,17 @@ export function applyDilemmaOption(state, opt) {
 
 export function offlineWorldEvents(state, rng) {
   const fx = { news: [], pollChanges: [] };
-  const n = 1 + Math.floor(rng() * 2);
+  const n = rng() < 0.55 ? 1 : 0; // parti olayları artık politics.js'te durumdan türetiliyor
   const myNb = state.countryInfo[state.sc.id]?.nb || [];
   const countries = Object.keys(state.relations).filter(c => (state.countryInfo[c]?.gdp || 0) > 250000 || state.sc.trade?.[c] || myNb.includes(c));
   state.recentEvents = state.recentEvents || [];
   for (let i = 0; i < n; i++) {
-    const pool = OFFLINE_EVENTS.filter(e => !state.recentEvents.includes(e.title));
-    const ev = pick(rng, pool.length ? pool : OFFLINE_EVENTS);
+    const base = OFFLINE_EVENTS.filter(e => !e.party && !/\{X\}/.test(e.title));
+    const pool = base.filter(e => !state.recentEvents.includes(e.title));
+    const ev = pick(rng, pool.length ? pool : base);
     if (ev.rare && rng() > 0.25) continue;
     state.recentEvents.push(ev.title);
-    if (state.recentEvents.length > Math.min(12, OFFLINE_EVENTS.length - 3)) state.recentEvents.shift();
+    if (state.recentEvents.length > Math.max(2, base.length - 2)) state.recentEvents.shift();
     const party = pick(rng, state.parties.filter(p => p.id !== state.playerId));
     const c = pick(rng, countries.length ? countries : Object.keys(state.relations));
     const cname = state.countryInfo[c]?.name || c;
@@ -552,7 +553,7 @@ export function offlineWorldEvents(state, rng) {
     if (ev.party && ev.poll) fx.pollChanges.push({ party: party.id, delta: ev.poll });
     if (ev.thread) (fx.newThreads = fx.newThreads || []).push({ ...ev.thread, country: ev.thread.kind === 'diplo' || ev.thread.kind === 'sinir' ? c : '', cause: fill(ev.title) });
   }
-  if (isGovHead(state) && !state.dilemma && rng() < 0.08) {
+  if (isGovHead(state) && !state.dilemma && rng() < 0.05) {
     const d = pick(rng, OFFLINE_DILEMMAS);
     state.dilemma = JSON.parse(JSON.stringify(d));
   }
@@ -861,6 +862,7 @@ export function partyStance(state, p, bill) {
 
 export function voteBill(state, bill) {
   const sys = state.sc.system;
+  if (state.gov.junta) return { yes: 0, no: 0, abst: 0, passed: false, detail: [], senate: null, need: 0, suspended: true };
   let yes = 0, no = 0, abst = 0;
   const detail = [];
   for (const p of state.parties) {

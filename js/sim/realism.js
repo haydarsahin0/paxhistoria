@@ -1,6 +1,6 @@
-// Derinlik & gerçekçilik katmanı: yetki ve zar tabanlı eylem çözümü, birbirine bağlı gündem
+// Derinlik & gerçekçilik katmanı: yetki ve gerekçe tabanlı (zarsız) eylem çözümü, birbirine bağlı gündem
 // süreçleri (threads), parti birliği / inandırıcılık / örgüt / piyasa güveni, zorluk ayarı.
-import { clamp, sum, round, fmtDate, gauss } from '../util.js';
+import { clamp, sum, round, fmtDate, gauss, mulberry32, hashStr } from '../util.js';
 import { OCC, OCCUPATIONS } from '../data/common.js';
 import { playerParty, partyById, isGovHead, inGov, addNews, applyPollDelta, monthsToElection, regionalShares, computeApproval } from './engine.js';
 
@@ -45,6 +45,7 @@ export function ensure(state, worldCountries) {
   state.reports = state.reports || [];
   HOOKS.ensureWorld?.(state);
   HOOKS.ensureArmy?.(state);
+  HOOKS.ensurePolitics?.(state);
   if (worldCountries) for (const c of worldCountries) {
     const ci = state.countryInfo[c.id];
     if (ci && !ci.nb) Object.assign(ci, { nb: c.nb || [], cont: c.cont, lx: c.lx, ly: c.ly });
@@ -58,6 +59,7 @@ export function actionCapacity(state) {
   let c = 3 + D(state).cap + (monthsToElection(state) <= 3 ? 1 : 0) + (isGovHead(state) ? 1 : 0);
   if (state.unity < 35) c--;
   if (state.funds < 8) c--;
+  if (state.prison) c -= 2; else if (state.exile) c -= 1;
   return clamp(c, 1, 6);
 }
 
@@ -149,6 +151,10 @@ export function analyze(state, text) {
   if (cat === 'war' && gov) note = 'Savaş kararı eylem metniyle verilmez: ülke kartındaki askeri seçeneklerden tezkere süreci başlatılır.';
   if (cat === 'law') note = 'Yasa değişikliği meclis oyu gerektirir: teklif olarak meclise sunulacak (8 sermaye).';
   if (cat === 'illegal') note = 'Hukuk dışı bir girişim: kurumlar, yargı ve kamuoyu direnecek.';
+  const street = !gov && HOOKS.streetCall && /halkı sokağa|sokağa çağır|sokaklara çağır|meydanlara çağır|genel grev|genel direniş|sivil itaatsizlik|halkı meydan|milyonları sokağa|sokağa dök/.test(t);
+  if (street) { cat = 'protest'; authority = 'ok'; note = 'Kitlesel sokak çağrısı: sonuç tabanınıza, hükümete öfkeye, örgüte ve baskı ortamına bağlı.'; }
+  const fm = HOOKS.fateMods?.(state, cat);
+  if (fm?.block && authority !== 'illegal' && !street) { authority = 'none'; note = fm.block; }
   // hedefler
   const sc = state.sc;
   const region = Object.entries(sc.regions).find(([, r]) => r.name && t.includes(low(r.name)))?.[0] || null;
@@ -176,23 +182,45 @@ export function analyze(state, text) {
   if (cat === 'attack' && party) add(-(partyById(state, party).poll - me.poll) / 3, `${partyById(state, party).short} karşısındaki ağırlığınız`);
   if (cat === 'legal') add((JUD(state) - 0.5) * 30, 'Yargı bağımsızlığı');
   if (['rally', 'media', 'program', 'outreach'].includes(cat) && monthsToElection(state) <= 3) add(4, 'Kampanya dönemi, seçmen ilgisi yüksek');
+  // içerik ve bağlam: ölçek, somutluk, taban uyumu, gündem, ivme
+  const intents = INTENTS.filter(([, re]) => re.test(t)).map(([id]) => id);
+  const scale = SCALE_RX.test(t) ? 1.4 : (region || group) ? 0.85 : 1;
+  if (scale > 1) add(-6, 'İddialı ölçek: geniş kapsamlı işler zor yürür');
+  if ((region || group || party || country) && text.length > 25) add(3, 'Somut ve hedefli plan');
+  else if (text.trim().length < 18) add(-4, 'Belirsiz, genel bir ifade');
+  if (['rally', 'media', 'program', 'outreach', 'protest'].includes(cat)) add(clamp((me.poll - 12) / 3, -6, 6), me.poll >= 12 ? 'Geniş seçmen erişimi' : 'Küçük parti, sınırlı erişim');
+  if (group) { const af = me.aff?.occ?.[group] || 0; if (af >= 0.4) add(4, `${OCC[group]?.name || group}: doğal tabanınız`); else if (af <= -0.4) add(-5, `${OCC[group]?.name || group} size mesafeli`); }
+  const hot = state.threads.find(th => th.heat > 30 && TH[th.kind]?.kw?.test(t));
+  if (hot) add(4, `Gündemle örtüşüyor: ${hot.title}`);
+  const h3 = state.history[state.history.length - 4]?.polls?.[me.id];
+  if (h3 != null) { const mom = me.poll - h3; if (mom > 0.8) add(3, 'Yükselen ivme'); else if (mom < -0.8) add(-3, 'Düşüş eğilimi'); }
+  if (gov && (cat === 'exec') && intents.includes('spend') && state.econ.deficit < -4.5) add(-5, 'Bütçe açığı yüksek, maliye direnç gösteriyor');
+  if (gov && (cat === 'exec') && state.gov.junta) add(-30, 'Yönetim cuntanın elinde');
+  for (const m of fm?.mods || []) add(m.v, m.why);
   const use = state.catUse[cat] || 0;
   if (use > 0.3) add(-use * 9, 'Aynı yöntem sık kullanıldı, etkisi aşınıyor');
   if (cost.funds > state.funds) add(-15, 'Kasa yetersiz');
   if (cost.pc > state.pc) add(-10, 'Siyasi sermaye yetersiz');
   const diff = clamp(C.diff + D(state).diff + (authority === 'partner' ? 20 : 0) + (reduced ? 5 : 0), 5, 99);
-  return { text, cat, label: C.label, authority, note, reduced, region, group, party, country, cost, mods, diff };
+  return { text, cat, label: C.label, authority, note, reduced, region, group, party, country, cost, mods, diff, intents, scale, street };
 }
 
 export const diffWord = (d) => d < 30 ? 'Kolay' : d < 45 ? 'Orta' : d < 60 ? 'Zor' : d < 80 ? 'Çok zor' : 'Neredeyse imkânsız';
+// Sonuç = 50 (temel) + gerekçeli değiştiriciler + küçük bir şans payı (σ≈6) − zorluk.
+// Şans payı eylem metnine ve aya bağlıdır: aynı durumda aynı eylem aynı sonucu verir.
+const LUCK_SD = 6;
+const Phi = (z) => 1 / (1 + Math.exp(-1.702 * z));
 export function successChance(a) {
-  const m = sum(a.mods.map(x => x.v));
-  let n = 0; for (let r = 1; r <= 100; r++) if (r > 3 && r + m - a.diff >= -15) n++;
-  return n;
+  const m = 50 + sum(a.mods.map(x => x.v)) - a.diff;
+  return Math.round(clamp(Phi((m + 12) / LUCK_SD), 0.01, 0.99) * 100);
 }
-
+export function expectedTier(a) { return tierOf(50, 50 + sum(a.mods.map(x => x.v)), a.diff); }
+function luckOf(state, text, i) {
+  const r = mulberry32((hashStr(text.trim().toLocaleLowerCase('tr')) ^ (state.seed + state.t * 131 + i * 7)) >>> 0);
+  return clamp(Math.round(gauss(r) * LUCK_SD), -14, 14);
+}
 export function prepareActions(state, actions, rng) {
-  return actions.map((text) => ({ ...analyze(state, text), roll: 1 + Math.floor(rng() * 100) }));
+  return actions.map((text, i) => { const luck = luckOf(state, text, i); return { ...analyze(state, text), luck, roll: 50 + luck }; });
 }
 
 // ───────────────────────── Sonuç kademeleri ─────────────────────────
@@ -206,11 +234,8 @@ export const TIERS = {
   referred: { label: 'Usule havale', m: 0, stamp: 'mid' },
 };
 export function tierOf(roll, score, diff) {
-  if (roll <= 3) return 'backfire';
   const m = score - diff;
-  let t = m >= 50 ? 'crit' : m >= 5 ? 'ok' : m >= -15 ? 'partial' : m >= -40 ? 'fail' : 'backfire';
-  if (roll >= 98 && ['partial', 'fail', 'backfire'].includes(t)) t = 'ok';
-  return t;
+  return m >= 30 ? 'crit' : m >= 5 ? 'ok' : m >= -12 ? 'partial' : m >= -30 ? 'fail' : 'backfire';
 }
 
 const OUT = {
@@ -239,6 +264,76 @@ function outcomeText(cat, tier, rng) {
   return arr[Math.floor(rng() * arr.length)];
 }
 
+// ───────────────────────── İçerik çözümleme ─────────────────────────
+const SCALE_RX = /tüm ülke|bütün|herkes|ülke çapında|devasa|dev |milyonlarca|her ile|81 il|tamamen|kökten|topyekûn|topyekun/;
+export const INTENTS = [
+  ['spend', /milyar|milyon|bütçe|ödenek|kaynak ayır|kaynak aktar|destek paketi|ikramiye|prim|sübvansiyon|hibe|teşvik|bedava|ücretsiz|zam (yap|ver)|maaş artış|yardım paketi/],
+  ['cut', /kemer sık|tasarruf|harcama\S* kıs|bütçe\S* kıs|kesinti|özelleştir/],
+  ['build', /\byol\b|köprü|hastane|okul|baraj|konut|metro|demiryolu|altyapı|fabrika|liman|havalimanı|havaalanı|enerji santral/],
+  ['repress', /yasakla|sansür|erişim engel|polis müdahale|gösteri\S* yasak|kapatıl/],
+  ['security', /terör|güvenlik|asayiş|suç örgüt|uyuşturucu|kaçakçılık|sınır güvenliği/],
+  ['relief', /deprem|afet|sel |selzede|yangın|depremzede|kurtarma/],
+  ['green', /iklim|yeşil|yenilenebilir|güneş enerjisi|rüzgar|karbon|çevre/],
+  ['jobs', /istihdam|iş imkân|iş imkan|işsizlik|meslek eğitimi|staj/],
+  ['prices', /fiyat|enflasyon|hayat pahalılığı|kira|pahalılık|zamlar/],
+  ['anticorr', /yolsuzluk|şeffaflık|denetim|hesap ver/],
+];
+const INTENT_GROUPS = { build: 'worker', jobs: 'unemployed', green: 'student', relief: null, prices: 'retired', security: null };
+const topWhy = (mods) => mods.slice().sort((x, y) => Math.abs(y.v) - Math.abs(x.v)).slice(0, 3).map(m => `${m.why} (${m.v > 0 ? '+' : ''}${m.v})`);
+
+function intentEffects(state, a, r, mult, rep) {
+  const ints = a.intents || [];
+  if (!ints.length || mult === 0) return;
+  const gov = isGovHead(state);
+  const k = (a.scale || 1) * Math.abs(mult);
+  const pos = mult > 0;
+  const fx = (txt) => r.fx.push(txt);
+  const groupOf = (i) => a.group || INTENT_GROUPS[i] || null;
+  const gname = (g) => OCC[g]?.name || g;
+  const sc = state.sc;
+  if (gov && ['exec', 'program', 'outreach', 'charity', 'generic'].includes(a.cat)) {
+    for (const i of ints) {
+      if (i === 'spend') { const d = round(0.12 * k, 2); state.deficitShock = (state.deficitShock || 0) - d; fx(`Bütçeye yük −${d} puan`); state.econ.inflation += 0.04 * k * Math.max(0.3, sc.economy.vol ?? 0.3); const g = groupOf(i); if (g && pos) { sat(state, g, 3 * mult); fx(`${gname(g)} memnuniyeti +${round(3 * mult)}`); } if (pos) appr(state, 0.4 * mult); }
+      if (i === 'cut') { state.deficitShock = (state.deficitShock || 0) + 0.12 * k; appr(state, -0.7 * k); state.market = clamp(state.market + 2 * k, 0, 100); fx(`Bütçe dengesi +${round(0.12 * k, 2)}, onay −${round(0.7 * k)}`); }
+      if (i === 'build' && pos) { state.econ.growth += 0.04 * mult; state.deficitShock = (state.deficitShock || 0) - 0.08 * k; fx(`Büyüme +${round(0.04 * mult, 2)}, bütçe −${round(0.08 * k, 2)}`); if (a.region) { state.regionBoost[state.playerId] = state.regionBoost[state.playerId] || {}; state.regionBoost[state.playerId][a.region] = (state.regionBoost[state.playerId][a.region] || 0) + 0.12 * mult; fx(`${sc.regions[a.region]?.name} bölgesinde destek artıyor`); } }
+      if (i === 'repress') { state.policy.freedom = clamp((state.policy.freedom ?? 50) - 2 * k, 0, 100); stab(state, pos ? 1 : -1); state.cred = clamp(state.cred - 2, 0, 100); sat(state, 'whitecollar', -3); sat(state, 'student', -3); fx(`Basın özgürlüğü −${round(2 * k)}, beyaz yaka ve öğrenciler tepkili`); }
+      if (i === 'security' && pos) { stab(state, 1.2 * mult); fx(`İstikrar +${round(1.2 * mult)}`); }
+      if (i === 'relief') { const th = state.threads.find(t => t.kind === 'deprem'); if (th) { th.heat = clamp(th.heat - 15 * mult, 0, 100); fx(`Afet gündemi ${pos ? 'soğudu' : 'kızıştı'}`); } if (pos) appr(state, 0.6 * mult); }
+      if (i === 'green' && pos) { sat(state, 'student', 2 * mult); sat(state, 'capitalist', -1); fx('Gençler olumlu, sanayi çevreleri temkinli'); }
+      if (i === 'jobs' && pos) { state.econ.unemployment = Math.max(1, state.econ.unemployment - 0.05 * mult); fx(`İşsizlik −${round(0.05 * mult, 2)} puan`); }
+      if (i === 'prices') { const th = state.threads.find(t => t.kind === 'hayat'); if (th) { th.heat = clamp(th.heat - 8 * mult, 0, 100); fx(`Hayat pahalılığı öfkesi ${pos ? 'azaldı' : 'büyüdü'}`); } }
+      if (i === 'anticorr' && pos) { const th = state.threads.find(t => t.kind === 'yolsuzluk'); if (th) th.heat = clamp(th.heat - 10 * mult, 0, 100); state.cred = clamp(state.cred + 1.5 * mult, 0, 100); fx('İnandırıcılık arttı'); }
+    }
+  } else if (!gov) {
+    // muhalefet: vaatler ilgili kesimlerde yankı bulur; fazla iddialı/pahalı vaatler inandırıcılığı aşındırır
+    for (const i of ints) {
+      const g = groupOf(i);
+      if (g && pos && ['program', 'rally', 'media', 'outreach'].includes(a.cat)) { const me = playerParty(state); me.aff.occ = me.aff.occ || {}; me.aff.occ[g] = clamp((me.aff.occ[g] || 0) + 0.04 * mult, -3, 3); fx(`${gname(g)} arasında ilgi arttı`); }
+      if (i === 'spend' && a.scale > 1) { state.cred = clamp(state.cred - 1.5, 0, 100); fx('“Bu vaat nasıl finanse edilecek?” sorusu inandırıcılığı aşındırdı'); }
+      if (i === 'anticorr' && pos) { const th = state.threads.find(t => t.kind === 'yolsuzluk'); if (th) { th.heat = clamp(th.heat + 6 * mult, 0, 100); fx('Yolsuzluk gündemi ısındı'); } }
+    }
+  }
+}
+
+const GTONE = { crit: 'büyük ilgi gösterdi', ok: 'olumlu karşıladı', partial: 'temkinli yaklaştı', fail: 'ilgisiz kaldı', backfire: 'tepki gösterdi' };
+const RTONE = { crit: 'gündemin ilk sırasına oturdu', ok: 'olumlu karşılandı', partial: 'etkisi sınırlı kaldı', fail: 'ilgi görmedi', backfire: 'tepkiyle karşılandı' };
+function specificOutcome(state, a, tier, rng) {
+  const base = outcomeText(a.cat, tier, rng);
+  const sc = state.sc;
+  const rn = a.region && sc.regions[a.region]?.name, gn = a.group && OCC[a.group]?.name;
+  let tgt = '';
+  if (GTONE[tier]) {
+    if (rn && gn) tgt = ` ${rn} bölgesindeki ${gn.toLocaleLowerCase('tr')} kesimi ${GTONE[tier]}.`;
+    else if (gn) tgt = ` ${gn} kesimi ${GTONE[tier]}.`;
+    else if (rn) tgt = ` ${rn} bölgesinde ${RTONE[tier]}.`;
+  }
+  const p = a.party ? partyById(state, a.party) : null;
+  if (p && a.cat === 'attack') tgt += tier === 'ok' || tier === 'crit' ? ` ${p.short} savunmaya geçti; ${p.leader.split(' & ')[0]}'in yanıtı bekleniyor.` : tier === 'backfire' ? ` ${p.short} iddiaları çürüterek karşı saldırıya geçti.` : '';
+  if (p && a.cat === 'talks') tgt += tier === 'ok' || tier === 'crit' ? ` ${p.short} ile ilişkiler ısındı.` : tier === 'backfire' ? ` ${p.short} görüşmeyi kamuoyuna olumsuz yansıttı.` : '';
+  if (a.country && a.cat === 'diplo') tgt += ` ${state.countryInfo[a.country]?.name || a.country} ${tier === 'ok' || tier === 'crit' ? 'sıcak karşıladı' : tier === 'backfire' ? 'soğuk ve sert bir tavır takındı' : 'temkinli davrandı'}.`;
+  return base + tgt;
+}
+
 // ───────────────────────── Eylemleri sonuçlandır ─────────────────────────
 // ai: yapay zekânın eylem değerlendirmeleri (opsiyonel). hooks.makeBill(text): meclise teklif oluşturur.
 export function finalizeActions(state, plan, aiResults, rng, rep, hooks = {}) {
@@ -253,12 +348,21 @@ export function finalizeActions(state, plan, aiResults, rng, rep, hooks = {}) {
       authority = authMap[ai.authority] || authority;
       diff = clamp(Math.round(+ai.difficulty || a.diff) + D(state).diff + (authority === 'partner' ? 10 : 0), 5, 99);
       if (ai.category && CATS[ai.category] && a.cat === 'generic') a.cat = ai.category, a.label = CATS[ai.category].label;
+      const cx = clamp(Math.round(+ai.context || 0), -15, 15);
+      if (cx) a.mods = [...a.mods, { v: cx, why: ai.contextWhy || 'Bağlam (yapay zekâ değerlendirmesi)' }];
     }
     const score = a.roll + sum(a.mods.map(m => m.v));
-    const r = { text: a.text, cat: a.cat, label: a.label, roll: a.roll, mods: a.mods, diff, score, note: a.note, pollEff: 0, funds: 0, pc: 0 };
+    const r = { text: a.text, cat: a.cat, label: a.label, roll: a.roll, luck: a.luck ?? (a.roll - 50), mods: a.mods, diff, score, note: a.note, pollEff: 0, funds: 0, pc: 0, fx: [] };
     // yetki
+    const il = authority === 'illegal' ? HOOKS.illegalAction?.(state, a, rng) : (a.street && authority === 'ok') ? HOOKS.streetCall?.(state, a, rng) : null;
+    if (il) {
+      r.tier = il.tier; r.outcome = il.outcome; r.why = il.why;
+      const pcc = a.street ? 4 : CATS.illegal.pc; state.pc = clamp(state.pc - pcc, 0, 100); r.pc = -pcc;
+      if (a.street) { const fc = Math.min(state.funds, 10); state.funds -= fc; r.funds = -fc; }
+      out.push(r); return;
+    }
     if (authority === 'illegal') {
-      r.tier = a.roll >= 99 ? 'fail' : 'backfire';
+      r.tier = 'backfire';
       r.outcome = ai?.outcome || (isGovHead(state) ? 'Bürokrasi, yargı ve güvenlik bürokrasisi talimatı uygulamadı; girişim sızdı ve anayasal bir krize dönüştü.' : 'Girişim hukuken suç teşkil ediyor: savcılık partiniz hakkında soruşturma başlattı.');
       state.cred = clamp(state.cred - 12, 0, 100); state.unity = clamp(state.unity - 8, 0, 100);
       if (isGovHead(state)) {
@@ -336,12 +440,17 @@ export function finalizeActions(state, plan, aiResults, rng, rep, hooks = {}) {
         if (target) {
           if (mult > 0) pollFx(state, target, -0.35 * mult, rep, 'Eylemler');
           state.partyRel[target] = clamp((state.partyRel[target] ?? 0) - 8, -100, 100);
+          if (mult > 0.3) HOOKS.queueFollow?.(state, { kind: 'counter', party: target, text: a.text });
         }
         if (tier === 'backfire') state.cred = clamp(state.cred - 5, 0, 100);
         if (mult > 0) { const th = state.threads.find(x => x.kind === 'yolsuzluk'); if (th && !inGov(state)) th.heat = clamp(th.heat + 10 * mult, 0, 100); }
         break;
       case 'talks':
-        if (target) state.partyRel[target] = clamp((state.partyRel[target] ?? 0) + (mult > 0 ? 10 * mult : tier === 'backfire' ? -8 : -2), -100, 100);
+        if (target) {
+          state.partyRel[target] = clamp((state.partyRel[target] ?? 0) + (mult > 0 ? 10 * mult : tier === 'backfire' ? -8 : -2), -100, 100);
+          const al = HOOKS.onTalks?.(state, target, mult);
+          if (al) r.fx.push(al);
+        }
         break;
       case 'protest':
         stab(state, -2);
@@ -354,6 +463,7 @@ export function finalizeActions(state, plan, aiResults, rng, rep, hooks = {}) {
         break;
       case 'exec':
         appr(state, 2 * mult); stab(state, mult); state.deficitShock = (state.deficitShock || 0) - 0.08;
+        if (tier === 'backfire' || tier === 'fail') HOOKS.queueFollow?.(state, { kind: 'exploit', text: a.text });
         if (tier === 'backfire') spawnThread(state, /ihale|kaynak|teşvik|hibe/.test(low(a.text)) ? { kind: 'yolsuzluk', heat: 40, cause: { type: 'action', label: a.text } } : { kind: 'sokak', heat: 35, cause: { type: 'action', label: a.text } }, rep);
         break;
       case 'diplo': {
@@ -362,6 +472,7 @@ export function finalizeActions(state, plan, aiResults, rng, rep, hooks = {}) {
         break;
       }
     }
+    intentEffects(state, a, r, mult, rep);
     if (tier === 'crit') state.unity = clamp(state.unity + 2, 0, 100);
     if (tier === 'backfire') { state.unity = clamp(state.unity - 3, 0, 100); state.cred = clamp(state.cred - 2, 0, 100); }
     // yapay zekânın ek etkileri (kademe çarpanıyla ölçeklenir, sınırlandırılır)
@@ -380,7 +491,9 @@ export function finalizeActions(state, plan, aiResults, rng, rep, hooks = {}) {
         else if (!inGov(state) && mult > 0 && TH[th.kind].hurtsGov) { th.heat = clamp(th.heat + 6 * mult, 0, 100); pollFx(state, me.id, 0.12 * mult, rep, 'Gündem'); logT(state, th, `${me.short} konuyu gündemde tuttu.`); }
       }
     }
-    r.outcome = ai?.outcome || outcomeText(a.cat, tier, rng);
+    r.why = topWhy(a.mods);
+    const aiOk = ai?.outcome && (!ai.tier || ai.tier === tier);
+    r.outcome = aiOk ? ai.outcome : specificOutcome(state, a, tier, rng) + (ai?.reason ? ` ${ai.reason}` : '');
     state.catUse[a.cat] = use + 1;
     out.push(r);
   });
@@ -749,6 +862,9 @@ export function monthEnd(state, rng, rep) {
   for (const l of due) pollFx(state, l.p, l.d, rep, l.src);
   stepThreads(state, rng, rep);
   HOOKS.stepWars?.(state, rng, rep);
+  HOOKS.politicsMonth?.(state, rng, rep);
+  HOOKS.fateMonth?.(state, rng, rep);
+  HOOKS.audienceMonth?.(state, rng);
   HOOKS.worldMonth?.(state, rng, rep);
   HOOKS.armyMonth?.(state, rng, rep);
   // parti birliği

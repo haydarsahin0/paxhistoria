@@ -11,6 +11,9 @@ import * as R from './sim/realism.js';
 import * as W from './sim/war.js';
 import * as WD from './sim/world.js';
 import * as AR from './sim/army.js';
+import * as PO from './sim/politics.js';
+import * as AU from './sim/audience.js';
+import * as FA from './sim/fate.js';
 import { GameMap, RAMP, APPROVAL_RAMP } from './ui/map.js';
 import { hemicycle, donut, legend, bars, satColor, lineChart, compass, gauge } from './ui/charts.js';
 import { hydrate, partyLogo, leaderPhoto, badge } from './logos.js';
@@ -31,10 +34,10 @@ function toast(msg, kind = '') {
   while ($('#toasts').children.length > 4) $('#toasts').firstChild.remove();
   setTimeout(() => t.remove(), 4600);
 }
-function openModal(html, { wide = false, onClose = null } = {}) {
+function openModal(html, { wide = false, onClose = null, cls = '' } = {}) {
   const m = $('#modal');
   $('#toasts').innerHTML = '';
-  m.innerHTML = `<div class="box ${wide ? 'wide' : ''}">${html}</div>`;
+  m.innerHTML = `<div class="box ${wide ? 'wide' : ''} ${cls}">${html}</div>`;
   m.classList.remove('hidden');
   m._onClose = onClose;
   hydrate(m);
@@ -242,14 +245,75 @@ function renderAll() {
   hydrate(document);
 }
 
+function autoSummary(rep) {
+  const me = E.playerParty(state);
+  const bits = [];
+  const dp = rep.poll1 - rep.poll0;
+  const best = (rep.actions || []).filter(a => ['crit', 'ok'].includes(a.tier));
+  const worst = (rep.actions || []).filter(a => ['backfire', 'fail'].includes(a.tier));
+  bits.push(`${me.short} ayı %${fmt(rep.poll1)} ile kapattı (${signed(dp, 2)}).`);
+  if (best.length) bits.push(`En çok ses getiren adım: "${best[0].text.slice(0, 70)}".`);
+  if (worst.length) bits.push(`"${worst[0].text.slice(0, 60)}" ise beklenen sonucu vermedi.`);
+  const hot = state.threads.slice().sort((a, b) => b.heat - a.heat)[0];
+  if (hot && hot.heat > 40) bits.push(`Gündemin merkezinde "${hot.title}" var (${R.threadStage(hot).toLocaleLowerCase('tr')}).`);
+  if (rep.politics?.length) bits.push(`Siyasette: ${rep.politics[0]}.`);
+  const w = state.W?.gaz?.[0]?.items?.[0];
+  if (w) bits.push(`Dünyada: ${w.h}.`);
+  return bits.join(' ');
+}
+function climateCard() {
+  const cp = PO.coupPicture(state);
+  const ev = (state.pd?.ev || []).slice(0, 8);
+  const j = state.gov.junta;
+  const lvl = cp.plot > 65 ? 'bad' : cp.plot > 30 ? 'warn' : 'good';
+  return `<div class="card"><h3>Siyasi iklim</h3>
+    ${j ? `<div class="note bad" style="margin-bottom:8px"><b>${esc(j.name)}</b> yönetimde (${esc(j.gen)}). Meclis kapalı; seçim ${fmtDate(j.until)}.</div>` : ''}
+    <div class="row small" style="gap:10px;margin-bottom:6px"><span>Darbe riski</span><div class="lsbar grow" style="margin:0"><i style="width:${Math.round(cp.plot)}%;background:var(--${lvl === 'good' ? 'good' : 'bad'})"></i></div><b class="${lvl === 'good' ? 'good' : 'bad'}">${esc(cp.level)}</b></div>
+    <div class="muted small" style="margin-bottom:8px">Ordu sadakati ${fmt(state.military?.loyalty ?? 70, 0)}, istikrar ${fmt(state.stability, 0)}, onay %${fmt(state.approval, 0)} belirler.</div>
+    ${ev.length ? `<div class="pol-tl">${ev.map(e => `<div class="pol-ev"><span class="mono muted">${esc(fmtDate(e.t))}</span><b>${esc(e.title)}</b>${e.body ? `<span class="muted">${esc(e.body)}</span>` : ''}</div>`).join('')}</div>` : '<div class="muted small">Henüz kayda değer bir iç siyaset gelişmesi yok.</div>'}</div>`;
+}
+function relMatrix(ps) {
+  if (ps.length < 3) return '';
+  const col = (v) => v >= 0 ? `rgba(46,107,69,${Math.min(0.85, v / 70)})` : `rgba(163,39,30,${Math.min(0.85, -v / 70)})`;
+  return `<div class="card"><h3>Partiler arası ilişki ağı</h3><div class="relm" style="grid-template-columns:auto repeat(${ps.length},1fr)">
+    <span></span>${ps.map(p => `<span class="h" style="color:${p.color}">${esc(p.short)}</span>`).join('')}
+    ${ps.map(a => `<span class="h r" style="color:${a.color}">${esc(a.short)}</span>${ps.map(b => a.id === b.id ? '<span class="x"></span>' : (() => { const v = PO.prel(state, a.id, b.id); return `<span style="background:${col(v)}" title="${esc(a.short)} ↔ ${esc(b.short)}: ${Math.round(v)}">${Math.round(v)}</span>`; })()).join('')}`).join('')}
+  </div><div class="muted small" style="margin-top:6px">Yeşil: yakın · kırmızı: düşmanca. İlişkiler ideolojiye, hükümet/muhalefet konumuna, ittifaklara ve aylık polemiklere göre değişir.</div></div>`;
+}
+
+function fateLine() {
+  const f = state.fate || {}, out = [];
+  if (state.exile) out.push(`<div class="fate-line">${flagOf(state.exile.host, 16)}<b>SÜRGÜNDE · ${esc(state.countryInfo[state.exile.host]?.name)}</b><span class="grow"></span><button class="btn sm" data-fate="home">Yurda dön</button></div>`);
+  if (state.prison) out.push(`<div class="fate-line bad"><b>CEZAEVİNDE</b><span class="muted">${esc(state.prison.why)} · en geç ${esc(fmtDate(state.prison.until))}</span></div>`);
+  if (state.closure) out.push(`<div class="fate-line bad"><b>KAPATMA DAVASI</b><span class="muted">karar ~${esc(fmtDate(state.closure.due))} · kapatılma olasılığı %${Math.round(FA.closureOdds(state) * 100)}</span></div>`);
+  if (f.warrant != null && !state.exile && !state.prison) out.push(`<div class="fate-line bad"><b>YAKALAMA KARARI</b><span class="grow"></span><button class="btn sm" data-fate="flee">Yurtdışına çık</button></div>`);
+  if (f.ban && state.t < f.ban) out.push(`<div class="fate-line"><b>SİYASİ YASAK</b><span class="muted">${esc(fmtDate(f.ban))} tarihine kadar</span></div>`);
+  return out.join('');
+}
+function showAsylum(msg = '') {
+  const opts = FA.asylumOptions(state);
+  ui.modalLocked = true;
+  openModal(`${mhead('Sürgün', 'Sığınma talebi')}<div class="content">${msg ? `<div class="note bad">${esc(msg)}</div>` : ''}<p class="muted small">Ev sahibi ülkenin kabul ihtimali; rejimine, hükümetinizle ilişkisine ve muhaliflere yaklaşımına göre değişir. Otoriter ülkeler sizi iade edebilir.</p>
+    <div class="col">${opts.map(o => `<button class="btn" data-asy="${o.c}" style="justify-content:space-between">${flagOf(o.c, 18)} <b class="grow" style="text-align:left;margin-left:8px">${esc(o.name)}</b><span class="mono small">kabul ~%${o.accept}${o.extradite ? ` · iade riski %${o.extradite}` : ''}</span></button>`).join('')}</div></div>
+    <footer><button class="btn" id="asyStay">Ülkede kal</button></footer>`);
+  $$('[data-asy]').forEach(b => b.addEventListener('click', () => {
+    const r = FA.seekAsylum(state, b.dataset.asy);
+    delete state.pendingExile;
+    if (!r.ok) { save(); return showAsylum(r.msg); }
+    ui.modalLocked = false; closeModal(); toast(esc(r.msg), 'good'); save(); renderAll();
+  }));
+  $('#asyStay').addEventListener('click', () => { delete state.pendingExile; ui.modalLocked = false; closeModal(); save(); renderAll(); });
+}
+
 function renderStatus() {
   const ps = state.parties.slice().sort((a, b) => b.poll - a.poll);
   const maxPoll = Math.max(...ps.map(p => p.poll));
   $('#statusBody').innerHTML = `
     <div class="row" style="align-items:flex-start">${gauge(state.approval, 'Hükümete onay')}<div class="gov-line grow">
       <div class="mono muted" style="font-size:10px;letter-spacing:.12em">${esc(state.sc.system.headTitle.toUpperCase())}</div><b>${esc(E.govHeadName(state))}</b>
-      <div class="muted">${esc(state.gov.parties.map(id => P(id)?.short).join(' + '))}</div>
+      <div class="muted">${state.gov.junta ? `<span class="bad">${esc(state.gov.junta.name)} · askerî yönetim</span>` : esc(state.gov.parties.map(id => P(id)?.short).join(' + '))}</div>
       <div style="margin-top:3px">İstikrar <b class="num" style="font-family:var(--mono);font-size:13px">${fmt(state.stability, 0)}</b><span class="muted">/100</span></div></div></div>
+    ${fateLine()}
     ${state.wars.map(w => `<div class="war-line" data-war="${w.c}">${ic('shield', 14)}<b>SAVAŞ · ${esc(state.countryInfo[w.c]?.name)}</b><span class="grow"></span><span class="mono">cephe ${signed(w.front, 0)} · işgal %${fmt(w.occ, 0)}</span></div>`).join('')}
     <div class="meters">${meter('Parti birliği', state.unity, 'Düşükse parti içi muhalefet ve kurultay riski doğar')}${meter('İnandırıcılık', state.cred, 'Vaatlerinizin ve iddialarınızın kamuoyunda karşılığı')}${meter('Piyasa güveni', state.market, 'Düşükse kur şoku, faiz artışı ve durgunluk riski')}</div>
     ${state.threads.length ? `<div class="th-chips">${state.threads.slice().sort((a, b) => b.heat - a.heat).slice(0, 4).map(t => `<button class="th-chip ${t.heat >= 65 ? 'hot' : t.heat >= 35 ? 'warm' : ''}" data-th="${t.id}" title="${esc(R.threadStage(t))}"><i style="width:${t.heat}%"></i><span>${esc(t.title)}</span></button>`).join('')}</div>` : ''}
@@ -262,6 +326,10 @@ function renderStatus() {
     <div class="mono muted" style="font-size:10px;letter-spacing:.06em">AYLIK ANKET ORTALAMASI · % OY</div>`;
   $$('#statusBody [data-th]').forEach(b => b.addEventListener('click', () => { ui.thSel = b.dataset.th; showPanel('agenda'); }));
   $$('#statusBody [data-war]').forEach(b => b.addEventListener('click', () => focusCountryOnMap(b.dataset.war)));
+  $$('#statusBody [data-fate]').forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.fate === 'home') { const r = FA.returnHome(state); toast(esc(r.msg), r.ok ? 'good' : 'bad'); save(); renderAll(); }
+    if (b.dataset.fate === 'flee') showAsylum();
+  }));
 }
 function meter(label, v, tip) {
   const c = v >= 60 ? 'var(--good)' : v >= 38 ? 'var(--brass)' : 'var(--bad)';
@@ -523,13 +591,13 @@ const PANELS = {
     const p = me();
     return {
       title: 'Eylemler',
-      html: `<div>${fmtDate(state.t)} için <b>${esc(p.short)}</b> eylemlerini planlayın. Her eylem yetkinize, kaynaklarınıza ve şansa bağlıdır; her şey istediğiniz gibi gitmez.${E.monthsToElection(state) <= 3 ? ' <span class="tag kampanya">Kampanya dönemi: etkiler artırıldı</span>' : ''}</div>
+      html: `<div>${fmtDate(state.t)} için <b>${esc(p.short)}</b> eylemlerini planlayın. Sonuç yetkinize, kaynaklarınıza, tabanınıza ve ülkenin koşullarına bağlıdır; her şey istediğiniz gibi gitmez.${E.monthsToElection(state) <= 3 ? ' <span class="tag kampanya">Kampanya dönemi: etkiler artırıldı</span>' : ''}</div>
         <div class="cap-line"><span>Bu ay eylem hakkı</span><b>${state.pendingActions.length} / ${R.actionCapacity(state)}</b><span class="muted small">${R.D(state).name} · kasa ${fmtInt(state.funds)} · sermaye ${Math.round(state.pc)}</span></div>
         <button class="ideas-btn" id="ideasBtn">${ic('bulb', 16)} Eylem fikirleri yardımı</button>
         <div id="ideas" class="col"></div>
         <div class="col" id="queue">${state.pendingActions.map((a, i) => actionPreview(a, i)).join('') || '<div class="note">Bu ay için henüz eylem yok. Örn: "İzmir\'de emeklilerle buluşma ve miting", "Gençlere yönelik barınma programı açıkla", "DEM Parti ile ittifak görüşmesi".</div>'}</div>
         ${state.actionLog.length ? `<div class="card"><h3>Eylem defteri</h3>${state.actionLog.slice(-8).reverse().map(a => `<div class="small" style="padding:6px 0;border-bottom:1px dotted var(--rule)"><div class="row" style="justify-content:space-between"><span class="mono muted" style="font-size:10.5px">${fmtDate(a.t).toUpperCase()}</span>${a.tier ? stamp(a.tier, true) : ''}</div><div>${esc(a.text)}</div>${a.outcome ? `<div class="muted" style="font-style:italic">— ${esc(a.outcome)}</div>` : ''}</div>`).join('')}</div>` : ''}
-        <div class="mono muted" style="font-size:10.5px">${AI.aiEnabled() ? 'Yapay zekâ modu: eylemleriniz serbest metinle yorumlanır; yetki ve zorluğu oyun yöneticisi belirler, sonucu zar.' : 'Çevrimdışı mod: anahtar kelimelerle yorumlanır (miting, reklam, bağış, program, il adları…). Ayarlar\'dan DeepSeek bağlayın.'}</div>`,
+        <div class="mono muted" style="font-size:10.5px">${AI.aiEnabled() ? 'Yapay zekâ modu: eylemleriniz serbest metinle yorumlanır; yetki, zorluk ve bağlamı oyun yöneticisi değerlendirir; sonucu gerekçeli etkenler belirler (zar yok).' : 'Çevrimdışı mod: eylem metni içerik, hedef (bölge, kesim, parti, ülke) ve ölçeğe göre çözümlenir; sonuç gerekçeli etkenlerle belirlenir. Ayarlar\'dan DeepSeek bağlayın.'}</div>`,
       footer: `<div class="composer"><textarea id="actInput" rows="2" placeholder="Eyleminizi girin…"></textarea><button class="send" id="actSend" title="Ekle">${ic('right', 20)}</button></div>`,
       after() {
         const send = () => { const v = $('#actInput').value.trim(); if (v) { addAction(v); } };
@@ -556,14 +624,18 @@ const PANELS = {
       const icons = c.kind === 'country' ? `<span class="flag-stack">${badge({ lang: 'tr', title: E.foreignLeader(state, c.with[0]), text: state.countryInfo[c.with[0]]?.name, color: hashColor(c.with[0]), size: 40, cls: 'face' })}${flagOf(c.with[0], 22)}</span>` : c.with.slice(0, 2).map(id => leaderPhoto(state, P(id), 40)).join('');
       return `<div class="list-item" data-chat="${c.id}"><div class="row" style="gap:-8px">${icons}</div><div class="grow"><div class="ttl">${esc(c.title)}</div><div class="sub">${esc((last?.text || '').slice(0, 90))}</div></div><button class="close" data-del="${c.id}" title="Sil">${ic('trash', 15)}</button></div>`;
     }).join('')).join('');
+    const inv = (state.aud?.invites || []).filter(i => i.exp >= state.t);
+    const invHtml = inv.length ? `<div class="card"><h3>Görüşme talepleri</h3>${inv.map(i => `<div class="inv"><div class="row">${i.kind === 'country' ? flagOf(i.with[0], 20) : partyLogo(state, P(i.with[0]), 22)}<b class="grow">${esc(i.kind === 'country' ? (state.countryInfo[i.with[0]]?.name || i.with[0]) : P(i.with[0])?.short)}</b></div><div class="small muted">${esc(i.topic)}</div><div class="row" style="gap:6px;margin-top:6px"><button class="btn sm primary" data-inv="${i.id}">Kabul et</button><button class="btn sm ghost" data-invx="${i.id}">Reddet</button></div></div>`).join('')}</div>` : '';
     return {
       title: 'Görüşmeler',
-      html: html || '<div class="muted">Henüz görüşme yok. Parti liderleriyle ittifak, koalisyon veya kanun desteği pazarlığı yapın; hükümetteyseniz yabancı liderlerle diplomasi yürütün.</div>',
+      html: invHtml + (html || (inv.length ? '' : '<div class="muted">Henüz görüşme yok. Parti liderleriyle ittifak, koalisyon veya kanun desteği pazarlığı yapın; hükümetteyseniz yabancı liderlerle diplomasi yürütün. Karşı taraf konumunuza göre görüşmeyi kabul edebilir, temsilci gönderebilir ya da reddedebilir.</div>')),
       footer: `<button class="btn primary" style="width:100%" id="newChat">Yeni görüşme başlat</button>`,
       after() {
         $$('[data-chat]').forEach(li => li.addEventListener('click', (e) => { if (e.target.dataset.del) return; ui.chatId = li.dataset.chat; showPanel('chats'); }));
         $$('[data-del]').forEach(b => b.addEventListener('click', () => { state.chats = state.chats.filter(c => c.id !== b.dataset.del); save(); showPanel('chats'); }));
         $('#newChat').addEventListener('click', newChatModal);
+        $$('[data-inv]').forEach(b => b.addEventListener('click', () => { const i = AU.takeInvite(state, b.dataset.inv); if (i) startChat(i.kind, i.with, { forced: true, topic: i.topic }); }));
+        $$('[data-invx]').forEach(b => b.addEventListener('click', () => { AU.declineInvite(state, b.dataset.invx); save(); showPanel('chats'); toast('Talep reddedildi; karşı taraf bunu not etti.'); }));
       },
     };
   },
@@ -581,7 +653,7 @@ const PANELS = {
     }).join('');
     return {
       title: head ? `${sys.govTitle} — Kararlar` : sys.govTitle,
-      html: `<div class="card"><div class="row">${leaderPhoto(state, P(state.gov.head), 48)}<div class="grow"><b>${esc(E.govHeadName(state))}</b><div class="muted small">${esc(sys.headTitle)} · ${esc(state.gov.parties.map(id => P(id)?.short).join(' + '))}</div><div class="small">Meclis desteği: ${govSeats}/${sys.seats} ${govSeats >= sys.seatsMajority ? '<span class="good">(çoğunluk)</span>' : '<span class="bad">(azınlık)</span>'}</div></div></div></div>
+      html: `<div class="card"><div class="row">${P(state.gov.head) ? leaderPhoto(state, P(state.gov.head), 48) : badge({ lang: 'tr', title: null, text: E.govHeadName(state), color: '#4a4a3a', size: 48, cls: 'face' })}<div class="grow"><b>${esc(E.govHeadName(state))}</b><div class="muted small">${esc(sys.headTitle)} · ${esc(state.gov.parties.map(id => P(id)?.short).join(' + '))}</div><div class="small">Meclis desteği: ${govSeats}/${sys.seats} ${govSeats >= sys.seatsMajority ? '<span class="good">(çoğunluk)</span>' : '<span class="bad">(azınlık)</span>'}</div></div></div></div>
         ${head ? `<div class="note">Kaydırıcıyı değiştirip "Uygula"ya basın. Maliyet: değişim büyüklüğüne göre siyasi sermaye (eldeki: ${Math.round(state.pc)}). Koalisyon ortakları ideolojilerine ters düşen kararlardan rahatsız olur.</div>` : `<div class="note">${E.inGov(state) ? 'Koalisyon ortağısınız: kararları hükümet başkanı alır, siz Meclis\'te ve görüşmelerde etkilisiniz.' : 'Muhalefettesiniz. Hükümet politikalarını izleyin; Meclis\'e kanun teklifi verebilir, seçimi kazanarak iktidara gelebilirsiniz.'}</div>`}
         <div class="card"><h3>Politikalar</h3>${pol}</div>
         ${head && sys.type === 'parliamentary' ? `<button class="btn danger" id="earlyBtn">${ic('ballot', 15)} Erken seçim çağrısı · 30 sermaye</button>` : ''}
@@ -725,9 +797,11 @@ const PANELS = {
       title: 'Partiler',
       html: `<div class="card"><h3>Anket eğilimi</h3>${lineChart(hist, ps.filter(p => p.poll > 1).map(p => ({ id: p.id, color: p.color, label: p.short })))}</div>
         <div class="card"><h3>İdeolojik konumlar</h3>${compass(state.parties, state.playerId)}</div>
+        ${climateCard()}
+        ${relMatrix(ps.filter(p => p.poll > 1).slice(0, 7))}
         ${state.alliances.length ? `<div class="card"><h3>İttifaklar</h3>${state.alliances.map(a => `<div class="row small" style="margin-bottom:6px"><b>${esc(a.name)}</b><span class="muted">${a.members.map(m => esc(P(m)?.short)).join(' + ')}</span>${a.members.includes(state.playerId) ? `<button class="btn sm ghost" data-leave="${a.id}">Ayrıl</button>` : ''}</div>`).join('')}</div>` : ''}
         ${ps.map(p => `<div class="card"><div class="row">${partyLogo(state, p, 46)}<div class="grow"><b>${esc(p.name)}</b><div class="muted small">${esc(p.short)} · %${fmt(p.poll)} · ${p.seats} sandalye${state.gov.parties.includes(p.id) ? ' · <span class="good">hükümette</span>' : ''}</div></div></div>
-          <div class="row" style="margin-top:8px">${leaderPhoto(state, p, 40)}<div class="grow small"><b>${esc(p.leader)}</b><div class="muted">Ekonomi ${p.econ > 0.15 ? 'sağ' : p.econ < -0.15 ? 'sol' : 'merkez'} · ${p.social > 0.15 ? 'muhafazakâr' : p.social < -0.15 ? 'özgürlükçü' : 'merkez'}</div></div>
+          <div class="row" style="margin-top:8px">${leaderPhoto(state, p, 40)}<div class="grow small"><b>${esc(p.leader)}</b>${state.pd?.contest?.[p.id] ? ' <span class="tag bad">liderlik yarışı</span>' : ''}${p.id !== state.playerId && p.ls != null ? `<div class="lsbar" title="Liderlik gücü / parti içi uyum"><i style="width:${Math.round(p.ls)}%"></i><i class="c" style="width:${Math.round(p.coh)}%"></i></div>` : ''}<div class="muted">Ekonomi ${p.econ > 0.15 ? 'sağ' : p.econ < -0.15 ? 'sol' : 'merkez'} · ${p.social > 0.15 ? 'muhafazakâr' : p.social < -0.15 ? 'özgürlükçü' : 'merkez'}</div></div>
           ${p.id !== state.playerId ? `<div class="col" style="gap:4px;align-items:flex-end"><span class="small">İlişki <b style="color:${(state.partyRel[p.id] ?? 0) >= 0 ? 'var(--good)' : 'var(--bad)'}">${signed(state.partyRel[p.id] ?? 0, 0)}</b></span><button class="btn sm" data-talk="${p.id}">${ic('chat', 13)} Görüş</button></div>` : '<span class="tag">Sizin partiniz</span>'}</div></div>`).join('')}`,
       after() {
         $$('[data-talk]').forEach(b => b.addEventListener('click', () => startChat('party', [b.dataset.talk])));
@@ -842,7 +916,7 @@ function actionPreview(text, i) {
   const auth = { illegal: ['no', 'Hukuk dışı'], none: ['no', 'Yetkiniz yok'], procedure: ['mid', 'Usul gerekli'], parliament: ['mid', 'Meclis oyu gerekir'], partner: ['mid', 'Ortak onayı gerekir'] }[a.authority];
   const ch = ['illegal', 'none', 'procedure', 'parliament'].includes(a.authority) ? null : R.successChance(a);
   return `<div class="action-q"><span class="no">${i + 1}.</span><div class="grow"><div>${esc(text)}</div>
-    <div class="adv"><span class="tag">${esc(a.label)}</span>${auth ? `<span class="tag ${auth[0]}">${auth[1]}</span>` : ''}${ch != null ? `<span>Zorluk <b>${R.diffWord(a.diff)}</b> · en az kısmi başarı ~%${ch}${AI.aiEnabled() ? ' (tahmini)' : ''}</span>` : ''}${a.cost.funds ? `<span>kasa −${a.cost.funds}</span>` : ''}${a.cost.pc ? `<span>sermaye −${a.cost.pc}</span>` : ''}</div>
+    <div class="adv"><span class="tag">${esc(a.label)}</span>${auth ? `<span class="tag ${auth[0]}">${auth[1]}</span>` : ''}${ch != null ? `<span>Zorluk <b>${R.diffWord(a.diff)}</b> · beklenen sonuç <b>${R.TIERS[R.expectedTier(a)].label.toLocaleLowerCase('tr')}</b> · kısmi ya da daha iyi ~%${ch}${AI.aiEnabled() ? ' (yapay zekâ bağlamı ayrıca değerlendirir)' : ''}</span>` : ''}${a.cost.funds ? `<span>kasa −${a.cost.funds}</span>` : ''}${a.cost.pc ? `<span>sermaye −${a.cost.pc}</span>` : ''}</div>
     ${a.note ? `<div class="adv-note">${esc(a.note)}</div>` : ''}
     ${a.mods.length ? `<div class="adv-mods">${a.mods.map(m => `<span class="${m.v > 0 ? 'good' : 'bad'}">${esc(m.why)} ${m.v > 0 ? '+' : ''}${m.v}</span>`).join('')}</div>` : ''}</div>
     <button class="close" data-rm="${i}" title="Kaldır">${ic('x', 14)}</button></div>`;
@@ -907,10 +981,28 @@ function newChatModal() {
   $('#ncSearch').addEventListener('input', e => render(e.target.value.toLowerCase()));
 }
 
-function startChat(kind, withIds) {
-  const title = kind === 'country' ? `${state.countryInfo[withIds[0]]?.name || withIds[0]} ile diplomatik görüşme` : `${withIds.map(id => P(id).short).join(', ')} ile görüşme`;
-  const c = { id: 'c' + Date.now(), kind, with: withIds, title, t: state.t, messages: [] };
-  state.chats.unshift(c); ui.chatId = c.id; showPanel('chats');
+function startChat(kind, withIds, opts = {}) {
+  let aud, ids = withIds;
+  const sys = [];
+  if (kind === 'country') { aud = AU.countryAudience(state, withIds[0], opts.forced); AU.recordAudience(state, aud); }
+  else {
+    const res = withIds.map(id => ({ id, a: AU.partyAudience(state, id, opts.forced) }));
+    res.forEach(r => AU.recordAudience(state, r.a));
+    const no = res.filter(r => ['decline', 'refuse'].includes(r.a.level));
+    no.forEach(r => sys.push(r.a.reason));
+    const yes = res.filter(r => !no.includes(r));
+    ids = yes.length ? yes.map(r => r.id) : withIds;
+    aud = yes[0]?.a || no[0].a;
+    if (yes.length > 1) aud = { ...aud, who: yes.map(r => r.a.who).join(', '), reason: yes.map(r => r.a.reason).join(' '), patience: Math.min(...yes.map(r => r.a.patience)) };
+  }
+  const title = kind === 'country' ? `${state.countryInfo[withIds[0]]?.name || withIds[0]} ile diplomatik görüşme` : `${ids.map(id => P(id).short).join(', ')} ile görüşme`;
+  const closed = ['decline', 'refuse'].includes(aud.level);
+  const c = { id: 'c' + Date.now(), kind, with: ids, title, t: state.t, messages: [], level: aud.level, who: aud.who, mood: aud.mood, patience: aud.patience, interests: aud.interests || null, closed, key: aud.key };
+  for (const t of sys) c.messages.push({ from: 'sys', text: t });
+  if (!(closed && sys.includes(aud.reason))) c.messages.push({ from: 'sys', text: closed ? aud.reason : `${AU.LEVEL_NAME[aud.level]} · tavır: ${AU.MOOD_NAME[aud.mood]} · ${aud.reason}` });
+  if (opts.topic && !closed) c.messages.push({ from: aud.who, text: opts.topic + '.' });
+  state.chats.unshift(c); ui.chatId = c.id; save(); showPanel('chats');
+  if (closed) toast(esc(aud.reason), 'bad');
 }
 
 function chatView() {
@@ -926,12 +1018,14 @@ function chatView() {
     html: `<button class="btn sm" id="chatBack">${ic('left', 14)} Görüşmeler</button>
       <div class="msgs">${c.messages.map(m => m.from === 'me' ? `<div class="msg me">${esc(m.text)}</div>` : m.from === 'sys' ? `<div class="msg sys">${esc(m.text)}</div>` : `<div class="msg them" style="--c:${speakerColor(m.from)}"><div class="who">${speakerBadge(m.from)}${esc(m.from)}</div>${esc(m.text)}</div>`).join('') || '<div class="muted small">Görüşmeyi başlatın. Örn: "Önümüzdeki seçimde ittifak kurmaya ne dersiniz?", "Asgari ücret teklifimize destek verir misiniz?"</div>'}</div>
       <div id="chatTyping" class="muted small hidden"><span class="spinner"></span> yazıyor…</div>`,
-    footer: `<div class="composer"><textarea id="chatInput" rows="2" placeholder="Mesajınızı yazın…"></textarea><button class="send" id="chatSend" title="Gönder">${ic('right', 20)}</button></div>`,
+    footer: c.closed ? `<div class="muted small" style="padding:8px;text-align:center">Görüşme kapandı.</div>` : `${c.patience != null ? `<div class="patience small muted">Karşı tarafın sabrı: ${'●'.repeat(Math.max(0, c.patience))}${'○'.repeat(Math.max(0, 8 - Math.max(0, c.patience)))}${c.level && c.level !== 'leader' ? ' · bağlayıcı taahhüt verilemez' : ''}</div>` : ''}<div class="composer"><textarea id="chatInput" rows="2" placeholder="Mesajınızı yazın…"></textarea><button class="send" id="chatSend" title="Gönder">${ic('right', 20)}</button></div>`,
     scrollBottom: true,
     after() {
       $('#chatBack').addEventListener('click', () => { ui.chatId = null; showPanel('chats'); });
       const send = async () => {
+        if (c.closed) return;
         const text = $('#chatInput').value.trim(); if (!text || ui.busy) return;
+        const tick = AU.patienceTick(state, c, text);
         c.messages.push({ from: 'me', text }); showPanel('chats'); $('#chatTyping').classList.remove('hidden');
         ui.busy = true;
         let res;
@@ -942,10 +1036,11 @@ function chatView() {
         for (const rc of res.relationChanges || []) if (state.partyRel[rc.party] !== undefined) state.partyRel[rc.party] = clamp(state.partyRel[rc.party] + clamp(+rc.delta || 0, -15, 15), -100, 100);
         if (c.kind === 'country' && res.countryRelationDelta) state.relations[c.with[0]] = clamp((state.relations[c.with[0]] ?? 0) + clamp(+res.countryRelationDelta, -15, 15), -100, 100);
         applyAgreement(c, res.agreement);
+        if (res.endMeeting || (tick && c.patience <= 0)) { c.closed = true; c.messages.push({ from: 'sys', text: `${c.who || 'Karşı taraf'} görüşmeyi ${tick?.rude ? 'sert bir şekilde' : 'nazikçe'} sonlandırdı.` }); }
         save(); if (ui.panel === 'chats' && ui.chatId === c.id) showPanel('chats'); renderStatus();
       };
-      $('#chatSend').addEventListener('click', send);
-      $('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+      $('#chatSend')?.addEventListener('click', send);
+      $('#chatInput')?.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
     },
   };
 }
@@ -954,6 +1049,13 @@ function applyAgreement(c, ag) {
   if (!ag || ag.type === 'none' || !ag.accepted) return;
   const partners = c.kind === 'party' ? c.with : [];
   const sysMsg = (t) => c.messages.push({ from: 'sys', text: t });
+  if (c.level && c.level !== 'leader' && ['alliance', 'coalition_pledge', 'trade_deal', 'defense_pact', 'visa_deal'].includes(ag.type)) {
+    if (c.key) AU.notePreDeal(state, c.key);
+    if (c.kind === 'country') state.relations[c.with[0]] = clamp((state.relations[c.with[0]] ?? 0) + 3, -100, 100);
+    else partners.forEach(pid => state.partyRel[pid] = clamp((state.partyRel[pid] || 0) + 3, -100, 100));
+    sysMsg(`Ön mutabakat sağlandı (${ag.description || ag.type}). ${c.who} bağlayıcı imza yetkisine sahip değil: lider düzeyinde bir görüşmede kesinleşebilir.`);
+    return;
+  }
   if (ag.type === 'alliance' && partners.length) {
     let al = state.alliances.find(a => a.members.includes(state.playerId));
     for (const pid of partners) state.alliances.forEach(a => { if (a !== al) a.members = a.members.filter(m => m !== pid); });
@@ -1046,17 +1148,20 @@ function showReport(rep) {
   ui.modalLocked = true;
   openModal(`${mhead(`Ay sonu raporu · ${fmtDate(rep.t)}`, 'Kabine dosyası', `<div class="rep-kpis"><span>Anket ${fmt(rep.poll0)} → <b>${fmt(rep.poll1)}</b> (${dd(rep.poll0, rep.poll1, 2)})</span><span>Onay ${dd(rep.appr0, rep.appr1, 1)}</span><span>Birlik ${dd(rep.unity0, rep.unity1)}</span><span>İnandırıcılık ${dd(rep.cred0, rep.cred1)}</span><span>Piyasa ${dd(rep.market0, rep.market1)}</span><span>Kasa ${dd(rep.funds0, rep.funds1)}</span></div>`)}
   <div class="content">
-    ${rep.summary ? `<p class="lede">${esc(rep.summary)}</p>` : ''}
+    <p class="lede">${esc(rep.summary || autoSummary(rep))}</p>
     ${rep.actions.length ? `<div class="card"><h3>Eylemlerin sonucu</h3>${rep.actions.map(a => `<div class="res-row">
       <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px"><b class="grow">${esc(a.text)}</b>${stamp(a.tier)}</div>
       <div class="small">${esc(a.outcome || '')}</div>
-      ${['denied', 'referred'].includes(a.tier) ? '' : `<div class="dice"><span class="die">${a.roll}</span><span>zar</span>${a.mods.map(m => `<span class="${m.v > 0 ? 'good' : 'bad'}" title="${esc(m.why)}">${m.v > 0 ? '+' : ''}${m.v}</span>`).join('')}<span>= <b>${a.score}</b></span><span class="muted">zorluk ${a.diff}</span>${a.pollEff ? `<span class="${a.pollEff > 0 ? 'good' : 'bad'}">anket ${signed(a.pollEff, 2)}${a.pollEff > 0 ? ' (bir kısmı gelecek ay)' : ''}</span>` : ''}${a.funds ? `<span>kasa ${signed(a.funds, 0)}</span>` : ''}</div>
+      ${a.fx?.length ? `<div class="res-fx">${a.fx.map(f => `<span>▸ ${esc(f)}</span>`).join('')}</div>` : ''}
+      ${a.why?.length && !a.mods?.length ? `<div class="res-why muted">Belirleyen etkenler: ${esc(a.why.join(' · '))}</div>` : ''}
+      ${['denied', 'referred'].includes(a.tier) ? '' : `<div class="dice"><span class="die">50</span><span>temel</span>${a.mods.map(m => `<span class="${m.v > 0 ? 'good' : 'bad'}" title="${esc(m.why)}">${m.v > 0 ? '+' : ''}${m.v}</span>`).join('')}${a.luck ? `<span class="muted" title="Küçük şans payı (koşullar aynıysa aynı sonuç)">şans ${signed(a.luck, 0)}</span>` : ''}<span>= <b>${a.score}</b></span><span class="muted">zorluk ${a.diff}</span>${a.pollEff ? `<span class="${a.pollEff > 0 ? 'good' : 'bad'}">anket ${signed(a.pollEff, 2)}${a.pollEff > 0 ? ' (bir kısmı gelecek ay)' : ''}</span>` : ''}${a.funds ? `<span>kasa ${signed(a.funds, 0)}</span>` : ''}</div>
       ${a.mods.length ? `<div class="adv-mods">${a.mods.map(m => `<span class="${m.v > 0 ? 'good' : 'bad'}">${esc(m.why)} ${m.v > 0 ? '+' : ''}${m.v}</span>`).join('')}</div>` : ''}`}</div>`).join('')}</div>` : ''}
     ${rep.threads.length ? `<div class="card"><h3>Gündem gelişmeleri</h3>${rep.threads.map(t => `<div class="row small th-ev" data-goth="${t.id}">${ic(thIcon[t.what], 14)}<span class="tag ${t.what === 'up' || t.what === 'new' ? 'no' : ''}">${thLbl[t.what]}</span><b>${esc(t.title)}</b>${t.cause ? `<span class="muted">← ${esc(t.cause)}</span>` : ''}</div>`).join('')}</div>` : ''}
+    ${rep.politics?.length ? `<div class="card"><h3>İç siyaset</h3>${rep.politics.map(t => `<div class="small" style="padding:2px 0">• ${esc(t)}</div>`).join('')}</div>` : ''}
     ${rep.wars.length ? `<div class="card"><h3>Cephe</h3>${rep.wars.map(w => `<div class="small"><b>${esc(w.name)}</b>: cephe ${w.d >= 0 ? 'ilerledi' : 'geriledi'} (${signed(w.d, 0)}), hat ${signed(w.front, 0)}, işgal %${fmt(w.occ, 0)}, bu ayki kayıp ${fmtInt(w.cas)}</div>`).join('')}</div>` : ''}
     <div class="card"><h3>Anket değişiminin nedenleri</h3>${sumBy.map(([k, v]) => `<div class="row small" style="justify-content:space-between;padding:3px 0;border-bottom:1px dotted var(--rule)"><span>${esc(k)}</span><b class="${v >= 0 ? 'good' : 'bad'}">${signed(v, 2)}</b></div>`).join('') || '<div class="muted small">Belirgin bir değişim yok.</div>'}</div>
     ${rep.notes.length || rep.upkeep ? `<div class="card"><h3>Notlar</h3>${rep.notes.map(n => `<div class="small">• ${esc(n)}</div>`).join('')}${rep.upkeep ? `<div class="small">• Teşkilat gideri: −${rep.upkeep} kasa</div>` : ''}</div>` : ''}
-  </div><footer><button class="btn" id="repAgenda">${ic('scroll', 15)} Gündem</button><button class="btn primary" id="repOk">Devam ${ic('right', 15)}</button></footer>`, { wide: true });
+  </div><footer><button class="btn" id="repAgenda">${ic('scroll', 15)} Gündem</button><button class="btn primary" id="repOk">Devam ${ic('right', 15)}</button></footer>`, { wide: true, cls: 'report' });
   const after = () => {
     if (state.challenge && state.t >= state.challenge.due) return showChallenge();
     if (state.dilemma) showDilemma();
@@ -1079,7 +1184,13 @@ const gazAuto = () => localStorage.getItem(GAZ_AUTO) !== '0';
 const TAGN = { savaş: 'Cephe', diplomasi: 'Diplomasi', siyaset: 'Siyaset', ekonomi: 'Ekonomi', afet: 'Afet', dünya: 'Dünya' };
 function gazItem(it, cls = '') {
   const fl = [it.c, it.c2].filter(c => c && iso2Of(c)).map(c => flagOf(c, 22)).join('');
-  return `<article class="gz-item ${cls}"><div class="gz-tag ${esc(it.tag)}">${esc(TAGN[it.tag] || it.tag)}</div><h3>${fl ? `<span class="gz-fl">${fl}</span>` : ''}${esc(it.h)}</h3>${it.b ? `<p>${esc(it.b)}</p>` : ''}</article>`;
+  const ago = it.prevWk != null ? Math.max(1, Math.floor(state.W.wk - it.prevWk) || 1) : 0;
+  return `<article class="gz-item ${cls}"><div class="gz-tag ${esc(it.tag)}">${esc(TAGN[it.tag] || it.tag)}${it.n > 1 ? `<span class="gz-file">dosya · ${it.n}. gelişme</span>` : ''}</div><h3>${fl ? `<span class="gz-fl">${fl}</span>` : ''}${esc(it.h)}</h3>${it.b ? `<p>${esc(it.b)}</p>` : ''}${it.prev ? `<p class="gz-prev"><b>Arka plan:</b> ${esc(it.prev)}</p>` : ''}</article>`;
+}
+function gazHome(t) {
+  const ev = (state.pd?.ev || []).filter(e => e.t === t).sort((a, b) => b.imp - a.imp).slice(0, 5);
+  if (!ev.length) return '';
+  return `<div class="gz-box"><h4>Yurt içinden</h4>${ev.map(e => `<div class="gz-home"><b>${esc(e.title)}</b></div>`).join('')}</div>`;
 }
 function gazEdition(g) {
   const items = g.items || [];
@@ -1097,6 +1208,7 @@ function gazEdition(g) {
       <div class="gz-box"><h4>Cepheler</h4>${fronts.length ? fronts.map(w => w.kind === 'civil'
         ? `<div class="gz-front"><div>${flagOf(w.b, 16)} <b>${nm(w.b)}</b> <span class="muted">iç savaş</span></div><div class="small">${esc(w.rebels || 'isyancılar')} kontrolü %${w.occ}</div></div>`
         : `<div class="gz-front"><div>${flagOf(w.a, 16)} <b>${nm(w.a)}</b> – ${flagOf(w.b, 16)} <b>${nm(w.b)}</b></div><div class="front sm"><i style="left:${(w.front + 100) / 2}%"></i></div><div class="small">İşgal %${w.occ}</div></div>`).join('') : '<div class="small muted">Devletler arası savaş yok.</div>'}</div>
+      ${gazHome(Math.floor(g.wk / 4))}
       <div class="gz-box"><h4>Piyasalar</h4><div class="kv small"><span>Brent petrol endeksi</span><b class="num">${fmt(g.oil, 0)}</b></div><div class="kv small"><span>Fed politika faizi</span><b class="num">%${fmt(g.fed, 2)}</b></div></div>
       <div class="gz-box small muted">${g.ai ? 'Dünya hükümetlerinin hamleleri bu ay yapay zekâ tarafından belirlendi; oyun motoru gerçekçilik denetiminden geçirdi.' : 'Dünya hükümetleri çevrimdışı motorla yönetiliyor (yapay zekâ kapalı).'}</div>
     </aside></div>`;
@@ -1161,6 +1273,13 @@ function showDilemma() {
     ui.modalLocked = false;
     const o = d.options[+b.dataset.opt];
     if (o.effects?.call) W.callFx(state, o.effects.call);
+    if (o.effects?.hook === 'coup' || o.effects?.hook === 'fate') {
+      const msg = o.effects.hook === 'coup' ? R.HOOKS.coupChoice(state, o.effects.mode) : FA.fateChoice(state, o.effects.mode);
+      state.dilemma = null; closeModal(); save(); renderAll();
+      toast(esc(msg), /bastırıldı|uzlaş|Tasfiye|dosya|korudu/.test(msg) ? 'good' : 'bad');
+      if (state.pendingExile) showAsylum();
+      return;
+    }
     E.applyDilemmaOption(state, o); closeModal(); save(); renderAll();
   }));
 }

@@ -118,7 +118,11 @@ Politikalar (0-100): ${pol}
 Dış ilişkiler (−100..100): ${rels}
 GÜNDEM (birbirine bağlı aktif süreçler):\n${state.threads ? threadsSummary(state) : '-'}
 Son haberler:\n${news || '-'}
-Oyuncunun son eylemleri:\n${actions || '-'}`;
+Oyuncunun son eylemleri:\n${actions || '-'}
+İÇ SİYASET (son gelişmeler, en yenisi önce):\n${(state.pd?.ev || []).slice(0, 8).map(e => `- ${e.title}`).join('\n') || '-'}
+Parti liderleri ve güçleri: ${state.parties.filter(p => p.poll > 1).map(p => `${p.short}: ${p.leader}${p.ls != null ? ` (liderlik gücü ${Math.round(p.ls)})` : ''}${state.pd?.contest?.[p.id] ? ' [liderlik yarışı]' : ''}`).join('; ')}
+Partiler arası ilişkiler (NPC): ${Object.entries(state.pd?.rel || {}).filter(([, v]) => Math.abs(v) > 30).slice(0, 12).map(([k, v]) => `${k.replace('|', '↔')} ${Math.round(v)}`).join(', ') || '-'}
+Ordu sadakati ${Math.round(state.military?.loyalty ?? 70)}/100; darbe hazırlığı ${Math.round(state.pd?.coup?.plot ?? 0)}/100.${state.gov.junta ? ` ASKERÎ YÖNETİM: ${state.gov.junta.name}, seçim ${state.gov.junta.until}.` : ''}${state.exile ? ` OYUNCU SÜRGÜNDE (${state.countryInfo[state.exile.host]?.name}).` : ''}${state.prison ? ' OYUNCU CEZAEVİNDE.' : ''}${state.closure ? ' Oyuncunun partisi hakkında KAPATMA DAVASI sürüyor.' : ''}`;
 }
 
 // ───────────────────────── Şemalar ─────────────────────────
@@ -133,7 +137,7 @@ const TURN_SCHEMA = S({
     index: num, category: { type: 'string', enum: Object.keys(CATS) },
     authority: { type: 'string', enum: ['yetkili', 'yetkisiz', 'meclis_gerekli', 'hukuk_disi', 'prosedur', 'ortak_onayi'] },
     difficulty: num, tier: { type: 'string', enum: ['crit', 'ok', 'partial', 'fail', 'backfire', 'denied', 'referred'] },
-    reason: str, outcome: str, pollDelta: num, fundsCost: num, targetParty: str, targetDelta: num, group: str, groupDelta: num, region: str, country: str,
+    reason: str, outcome: str, context: num, contextWhy: str, pollDelta: num, fundsCost: num, targetParty: str, targetDelta: num, group: str, groupDelta: num, region: str, country: str,
     approvalDelta: num, stabilityDelta: num,
     thread: S({ create: bool, kind: { type: 'string', enum: THREAD_KINDS }, title: str, summary: str, heat: num, fx: FX }),
   })),
@@ -161,7 +165,7 @@ TEMEL İLKE — GERÇEKÇİLİK VE ZORLUK: Oyuncunun yazdığı her şey olmaz. 
  - ortak_onayi: oyuncu koalisyon ortağıysa ve yürütme kararı istiyorsa.
  - hukuk_disi: darbe, rakibi hapsetme, seçim hilesi, şiddet, rüşvet, anayasayı askıya alma vb. Bunlar asla başarılı olmaz; kurumlar direnir ve oyuncuya ağır bedel ödetir.
 2) ZORLUK (difficulty 5–95): eylemin gerçek dünyadaki zorluğu; bağlama göre (oyuncunun anket gücü, örgütü, kaynakları, medya ortamı, hedef kesimin ruh hali, zamanlama). Büyük, iddialı, belirsiz veya çok kişiye bağlı işler zordur (60+). Basit saha çalışması kolaydır (25–40).
-3) ZAR: Her eylem için oyunun attığı d100 zarı ve oyuncunun beceri değiştiricisi verilmiştir. skor = zar + değiştirici. fark = skor − difficulty. tier: fark ≥ 50 → crit, ≥ 5 → ok, ≥ −15 → partial, ≥ −40 → fail, altı → backfire; zar ≤ 3 → backfire. Yetkisizse tier=denied, meclis_gerekli/prosedur ise tier=referred. outcome metnini MUTLAKA bu sonuca uygun yaz ve somut nedenini söyle (kim engelledi, ne ters gitti).
+3) SONUÇ RASTGELE DEĞİLDİR: skor = 50 + oyunun hesapladığı gerekçeli değiştiriciler + küçük şans payı + senin bağlam değerlendirmen (context, −15..+15). context'i yalnızca gerçek nedenlere dayandır (zamanlama, hedef kitlenin ruh hali, rakiplerin tutumu, eylemin somutluğu ve uygulanabilirliği, ülkenin koşulları) ve contextWhy'a tek cümleyle yaz. fark = skor − difficulty. tier: fark ≥ 30 → crit, ≥ 5 → ok, ≥ −12 → partial, ≥ −30 → fail, altı → backfire. Yetkisizse denied, meclis_gerekli/prosedur ise referred. tier'ı bu formülle hesapla; outcome metnini MUTLAKA bu sonuca uygun yaz ve somut nedenini söyle (kim engelledi, kim destekledi, hangi bölge/kesim nasıl tepki verdi). Eylemin içeriğine özgü yaz: genel kalıplar kullanma. Önceki ayların olaylarıyla bağ kur (rakip partinin geçen ayki çıkışı, süren gündem, vb.).
 4) pollDelta: eylem başarılı olursa oyuncu partisinin anketine BEKLENEN katkı (0–1.5, genelde 0.1–0.6). Oyun bunu sonuca göre ölçekler. fundsCost: ek maliyet (negatif sayı, 0..−30). targetParty/targetDelta: bir rakip partiyi etkiliyorsa. group/groupDelta: meslek/din/etnik grup id'si ve memnuniyet etkisi (−6..6). region: bölge id'si (yoksa boş). country: ilgili ülke ISO3 (yoksa boş). approvalDelta/stabilityDelta: yalnızca oyuncu hükümetteyse anlamlı.
 5) GÜNDEM ZİNCİRLERİ: Olaylar birbirine bağlı olsun. Mevcut süreçleri (id ile) threadUpdates ile ısıt/soğut ve nedenini note'ta yaz. Yeni süreçleri newThreads ile başlat; causeId'ye onu tetikleyen sürecin id'sini yaz (yoksa boş). Bir eylem yeni bir süreç doğurursa actionResults[].thread.create=true. kind olarak uygun türü kullan (kur, hayat, grev, yolsuzluk, deprem, insa, goc, diplo, sinir, durgunluk, genclik, sokak, parti_ici, koalisyon, skandal, sorusturma, anayasa, ozel). 'ozel' için fx: aylık etki (ısı 100'deyken; küçük: approval −1.5..1.5, stability −2..2, growth −0.2..0.2, inflation −0.3..0.4, govPoll/playerPoll −0.3..0.3; govPoll pozitifse hükümet kaybeder) ve drift (aylık ısı değişimi, −15..8). Ayda en fazla 2 yeni süreç.
 6) Diğer partiler de akıllıca hamle yapsın (pollChanges yalnızca DİĞER partiler için, −1.2..1.2). Dünya tepki versin: 4–7 haber, en az biri dış politika.
@@ -172,7 +176,7 @@ ${ROLE_RULES}`;
     const p = plan[i];
     if (!p) return `${i + 1}. ${a}`;
     const m = p.mods.reduce((x, y) => x + y.v, 0);
-    return `${i + 1}. "${a}"\n   oyunun ön değerlendirmesi: tür=${p.cat}, yetki=${p.authority}, temel zorluk≈${p.diff}${p.note ? `, not: ${p.note}` : ''}\n   ZAR=${p.roll}, değiştirici=${m >= 0 ? '+' : ''}${m} (${p.mods.map(x => `${x.why} ${x.v >= 0 ? '+' : ''}${x.v}`).join('; ') || 'yok'}) → skor=${p.roll + m}`;
+    return `${i + 1}. "${a}"\n   oyunun ön değerlendirmesi: tür=${p.cat}, yetki=${p.authority}, temel zorluk≈${p.diff}${p.note ? `, not: ${p.note}` : ''}\n   temel 50, şans ${p.luck >= 0 ? '+' : ''}${p.luck ?? 0}, değiştiriciler ${m >= 0 ? '+' : ''}${m} (${p.mods.map(x => `${x.why} ${x.v >= 0 ? '+' : ''}${x.v}`).join('; ') || 'yok'}) → context'ten önceki skor=${p.roll + m}`;
   });
   const user = `${summarizeState(state)}\n\nOYUNCUNUN BU AYKİ EYLEMLERİ:\n${lines.length ? lines.join('\n') : '(eylem yok; sadece dünyayı ilerlet)'}`;
   const j = await callJSON({ system, user, schema: TURN_SCHEMA, purpose: 'turn' });
@@ -214,7 +218,7 @@ Oyuncu ülkesinin önemli ilişkileri: ${Object.entries(state.relations).filter(
 const CHAT_SCHEMA = S({
   replies: arr(S({ speaker: str, text: str })),
   relationChanges: arr(S({ party: str, delta: num })),
-  countryRelationDelta: num,
+  countryRelationDelta: num, endMeeting: bool,
   agreement: S({ type: { type: 'string', enum: ['none', 'alliance', 'coalition_pledge', 'bill_support', 'joint_statement', 'trade_deal', 'defense_pact', 'visa_deal'] }, accepted: bool, description: str, billId: str }),
 });
 
@@ -231,7 +235,9 @@ export async function aiChat(state, chat, userText) {
   }
   const system = `Sen bir siyaset simülasyonunda diplomatik/siyasi görüşmedeki karşı tarafı canlandırıyorsun: ${who}
 Oyuncu: ${me.leader}, ${me.name} lideri${isGovHead(state) ? ` ve ${state.sc.system.headTitle}` : ''}.
-Kendi çıkarlarını gözeterek gerçekçi pazarlık yap; her teklifi kabul etme. Kısa, karakterine uygun, Türkçe cevaplar ver (her konuşmacı 1–4 cümle).
+Kendi çıkarlarını gözeterek gerçekçi pazarlık yap; her teklifi kabul etme.
+PROTOKOL VE KONUM: Görüşmeyi yapan: ${chat.who || 'lider'} (${({ leader: 'lider düzeyi', deputy: 'bakan/genel başkan yardımcısı düzeyi', envoy: 'büyükelçi düzeyi' })[chat.level] || 'lider düzeyi'}). Tavrın: ${({ warm: 'sıcak', cordial: 'nazik', cool: 'mesafeli', hostile: 'soğuk/düşmanca' })[chat.mood] || 'nazik'}. Kalan sabrın: ${chat.patience ?? 5} mesaj.${chat.level && chat.level !== 'leader' ? ' Bağlayıcı taahhüt veremezsin; en fazla "liderime ileteceğim" diyebilirsin.' : ''}${chat.interests ? ` Kendi gündemin: ${chat.interests.join('; ')}.` : ''}
+Oyuncunun konumuna göre davran: muhalefet liderine devlet adına söz verme, küçük partileri ciddiye almayabilirsin, cezaevindeki/sürgündeki bir muhalifle temkinli konuş. Hakaret veya tehdit edilirsen soğu, ilişkiyi düşür ve gerekirse endMeeting=true ile görüşmeyi bitir; sabrın tükendiyse görüşmeyi kibarca kapat. Karşılık almadan taviz verme, karşı talepte bulun. Kısa, karakterine uygun, Türkçe cevaplar ver (her konuşmacı 1–4 cümle).
 Bir anlaşmaya varılırsa agreement alanını doldur (accepted=true), yoksa type="none". bill_support için billId alanına ilgili kanun teklifinin id'sini yaz.
 relationChanges: parti id'leri ile görüşmenin ilişkilere etkisi (−15..+15). Ülke görüşmesinde countryRelationDelta kullan.
 ${ROLE_RULES}`;
@@ -298,8 +304,11 @@ export function offlineChat(state, chat, text) {
     const delta = positive ? 3 : negative ? -6 : 1;
     let agreement = { type: 'none', accepted: false, description: '', billId: '' };
     if (/ticaret/.test(t) && rel > 10 && isGovHead(state)) agreement = { type: 'trade_deal', accepted: Math.random() < 0.5 + rel / 200, description: 'Ticaret anlaşması', billId: '' };
+    const moodK = { warm: 15, cordial: 5, cool: -10, hostile: -30 }[chat.mood] || 0;
+    if (chat.mood === 'hostile' && !positive) return { replies: [{ speaker: chat.who || name, text: 'Bu tonla ilerleyemeyiz. Önce tutumunuzu gözden geçirin.' }], relationChanges: [], countryRelationDelta: -2, agreement, endMeeting: negative };
+    void moodK;
     const reply = negative ? `${name} bu açıklamaları kabul edilemez buluyor.` : rel > 30 ? `${name} olarak dostluğumuza önem veriyoruz. Önerilerinizi olumlu karşılıyoruz.` : rel < -30 ? `İlişkilerimizdeki sorunlar çözülmeden ilerlemek zor.` : `Önerinizi değerlendireceğiz; somut adımlar görmek istiyoruz.`;
-    return { replies: [{ speaker: name, text: reply + (agreement.type !== 'none' ? (agreement.accepted ? ' Ticaret anlaşmasını imzalamaya hazırız.' : ' Ancak şu an bir ticaret anlaşması için erken.') : '') }], relationChanges: [], countryRelationDelta: delta, agreement };
+    return { replies: [{ speaker: chat.who || name, text: reply + (agreement.type !== 'none' ? (agreement.accepted ? ' Ticaret anlaşmasını imzalamaya hazırız.' : ' Ancak şu an bir ticaret anlaşması için erken.') : '') }], relationChanges: [], countryRelationDelta: delta, agreement };
   }
   const replies = [], relationChanges = [];
   let agreement = { type: 'none', accepted: false, description: '', billId: '' };
@@ -316,7 +325,7 @@ export function offlineChat(state, chat, text) {
       agreement = { type, accepted: ok, description: ok ? 'Anlaşma sağlandı' : 'Reddedildi', billId: bill?.id || '' };
       text2 = ok ? 'Bu konuda sizinle çalışmaya hazırız, ancak taleplerimizi de dikkate almanızı bekliyoruz.' : 'Şu aşamada bu öneriyi kabul edemeyiz; tabanımız buna hazır değil.';
     } else text2 = rel > 20 ? 'Görüşlerinizi dikkatle dinledik, ortak noktalarımız var.' : 'Farklı düşündüğümüz konular çok, ama diyaloğa açığız.';
-    replies.push({ speaker: p.leader.split(' & ')[0], text: text2 });
+    replies.push({ speaker: chat.level === 'deputy' ? `${p.short} Genel Başkan Yardımcısı` : p.leader.split(' & ')[0], text: text2 });
     relationChanges.push({ party: id, delta: 2 });
   }
   return { replies, relationChanges, countryRelationDelta: 0, agreement };

@@ -5,6 +5,9 @@ import { HOOKS, D, spawnThread, tagSat, sat, appr, stab } from './realism.js';
 
 import { MIL, BLOCS, blocOf, basePower } from './world.js';
 import './army.js';
+import './politics.js';
+import './fate.js';
+import './audience.js';
 export { MIL, BLOCS, blocOf, basePower };
 const name = (s, c) => s.countryInfo[c]?.name || c;
 export function ourPower(s) {
