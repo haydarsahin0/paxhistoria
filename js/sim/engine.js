@@ -1,9 +1,9 @@
 // Simülasyon motoru: demografi (Victoria tarzı nüfus grupları), ekonomi, anketler, seçimler, koalisyon, meclis, diplomasi.
 import { OCCUPATIONS, OCC, POLICIES, POLICY, OFFLINE_EVENTS, OFFLINE_DILEMMAS, DIPLO_ACTIONS, BILL_TEMPLATES } from '../data/common.js';
-import { LEADERS, defaultRelation } from '../data/world.js';
+import { LEADERS, POWER_NOTES, defaultRelation } from '../data/world.js';
 import { clamp, sum, normalize, mulberry32, gauss, pick, round, fmtDate, tIndex, hashStr } from '../util.js';
 
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 
 // ───────────────────────── Demografi ─────────────────────────
 export function buildDemography(sc) {
@@ -78,7 +78,8 @@ function affinity(p, r, sc) {
 // Parti başına bölge afinitesi tablosu (önbellekli)
 export function affinityTable(state) {
   const sc = state.sc;
-  const key = state.parties.map(p => p.id + ':' + JSON.stringify(p.aff) + JSON.stringify(state.regionBoost?.[p.id] || {})).join('|');
+  const orgKey = state.org ? Object.values(state.org).map(v => Math.round(v)).join(',') : '';
+  const key = state.parties.map(p => p.id + ':' + JSON.stringify(p.aff) + JSON.stringify(state.regionBoost?.[p.id] || {})).join('|') + orgKey;
   if (state._affKey === key && state._aff) return state._aff;
   const tab = {};
   for (const p of state.parties) {
@@ -87,7 +88,7 @@ export function affinityTable(state) {
     let sw = 0, sa = 0;
     for (const [rid, r] of Object.entries(sc.regions)) {
       if (!allowed(p, rid, r)) continue;
-      const A = affinity(p, r, sc) + (boost[rid] || 0);
+      const A = affinity(p, r, sc) + (boost[rid] || 0) + (p.id === state.playerId && state.org?.[rid] != null ? (state.org[rid] - (state.orgBase?.[rid] ?? state.org[rid])) / 120 : 0);
       tab[p.id][rid] = A; sw += r.pop; sa += A * r.pop;
     }
     const mean = sw ? sa / sw : 0;
@@ -195,7 +196,7 @@ export function newGame(sc, opts, worldCountries) {
     state.relations[c.id] = r; state.relations0[c.id] = r;
   }
   state.worldGdp = sum(worldCountries.map(c => c.gdp || 0));
-  state.countryInfo = Object.fromEntries(worldCountries.map(c => [c.id, { gdp: c.gdp, pop: c.pop, name: c.name }]));
+  state.countryInfo = Object.fromEntries(worldCountries.map(c => [c.id, { gdp: c.gdp, pop: c.pop, name: c.name, nb: c.nb || [], cont: c.cont, lx: c.lx, ly: c.ly }]));
   state.approval = computeApproval(state);
   state.score0 = Object.fromEntries(parties.map(p => [p.id, partyScore(state, p)]));
   pushHistory(state);
@@ -515,7 +516,13 @@ export function applyDilemmaOption(state, opt) {
   state.pc = clamp(state.pc + clamp(num('pc'), -20, 20), 0, 100);
   state.funds = Math.max(0, state.funds + clamp(num('funds') || num('fundsDelta'), -60, 60));
   if (num('pollDelta')) applyPollDelta(state, state.playerId, clamp(num('pollDelta'), -2, 2));
-  if (num('rel')) { const c = pick(Math.random, Object.keys(state.relations)); state.relations[c] = clamp(state.relations[c] + num('rel'), -100, 100); }
+  if (num('rel')) { const c = state.dilemma?.country || pick(Math.random, Object.keys(state.relations)); if (state.relations[c] !== undefined) state.relations[c] = clamp(state.relations[c] + num('rel'), -100, 100); }
+  if (num('relC') && state.dilemma?.country && state.relations[state.dilemma.country] !== undefined) state.relations[state.dilemma.country] = clamp(state.relations[state.dilemma.country] + num('relC'), -100, 100);
+  if (num('market') && state.market != null) state.market = clamp(state.market + clamp(num('market'), -15, 15), 0, 100);
+  if (num('heat') && state.dilemma?.threadId) {
+    const th = (state.threads || []).find(t => t.id === state.dilemma.threadId);
+    if (th) { th.heat = clamp(th.heat + clamp(num('heat'), -60, 40), 0, 100); (th.log = th.log || []).push({ t: state.t, text: `Hükümet kararı: "${opt.label}"` }); }
+  }
   addNews(state, { title: `Karar: ${state.dilemma?.title || ''}`, body: `${govHeadName(state)} yönetimi "${opt.label}" seçeneğini tercih etti.`, tag: 'siyaset' });
   state.dilemma = null;
 }
@@ -523,7 +530,8 @@ export function applyDilemmaOption(state, opt) {
 export function offlineWorldEvents(state, rng) {
   const fx = { news: [], pollChanges: [] };
   const n = 1 + Math.floor(rng() * 2);
-  const countries = Object.keys(state.relations).filter(c => (state.countryInfo[c]?.gdp || 0) > 50000 || state.sc.trade?.[c]);
+  const myNb = state.countryInfo[state.sc.id]?.nb || [];
+  const countries = Object.keys(state.relations).filter(c => (state.countryInfo[c]?.gdp || 0) > 250000 || state.sc.trade?.[c] || myNb.includes(c));
   state.recentEvents = state.recentEvents || [];
   for (let i = 0; i < n; i++) {
     const pool = OFFLINE_EVENTS.filter(e => !state.recentEvents.includes(e.title));
@@ -542,8 +550,9 @@ export function offlineWorldEvents(state, rng) {
     if (ev.approval) state.approvalMod = clamp((state.approvalMod || 0) + ev.approval, -10, 10);
     if (ev.rel) state.relations[c] = clamp(state.relations[c] + ev.rel, -100, 100);
     if (ev.party && ev.poll) fx.pollChanges.push({ party: party.id, delta: ev.poll });
+    if (ev.thread) (fx.newThreads = fx.newThreads || []).push({ ...ev.thread, country: ev.thread.kind === 'diplo' || ev.thread.kind === 'sinir' ? c : '', cause: fill(ev.title) });
   }
-  if (isGovHead(state) && !state.dilemma && rng() < 0.22) {
+  if (isGovHead(state) && !state.dilemma && rng() < 0.08) {
     const d = pick(rng, OFFLINE_DILEMMAS);
     state.dilemma = JSON.parse(JSON.stringify(d));
   }
@@ -553,7 +562,7 @@ export function offlineWorldEvents(state, rng) {
 export function monthsToElection(state) { return state.nextElection - state.t; }
 
 // Ayı ilerlet. turnFx: yapay zekânın/çevrimdışı motorun ürettiği etkiler.
-export function advanceMonth(state, turnFx) {
+export function advanceMonth(state, turnFx, onClose) {
   const rng = rngFor(state);
   applyTurnEffects(state, turnFx);
   npcGovernment(state, rng);
@@ -566,8 +575,9 @@ export function advanceMonth(state, turnFx) {
   state.stability = clamp(state.stability + ((50 + (state.approval - 40) * 0.5 + ((state.policy.freedom ?? 50) - 50) * 0.05 + 10) - state.stability) * 0.05, 0, 100);
   // kaynaklar
   const me = playerParty(state);
-  state.funds = Math.round(state.funds + 4 + me.poll * 0.9);
+  state.funds = Math.round(state.funds + 3 + me.poll * 0.6);
   state.pc = clamp(state.pc + 3 + (isGovHead(state) ? state.approval / 18 : me.poll / 14), 0, 100);
+  onClose?.(rng);
   coalitionHealth(state, rng);
   state.t += 1;
   state.pendingActions = [];
@@ -927,11 +937,12 @@ export function diploAction(state, countryId, actionId, rng = Math.random) {
   if (A.id === 'sanction') for (const e of state.sc.ethnics) if (e.tags.nationalist) state.satEvent.eth[e.id] = (state.satEvent.eth[e.id] || 0) + 3;
   if (A.id === 'aid') state.deficitShock = (state.deficitShock || 0) - 0.05;
   const who = isGovHead(state) ? govHeadName(state) : playerParty(state).leader.split(' & ')[0];
-  addNews(state, { title: `${A.icon} ${name}: ${A.name}`, body: `${who} ${name} ile ilgili "${A.name}" adımını attı.`, tag: 'dünya', country: countryId });
+  addNews(state, { title: `${name}: ${A.name}`, body: `${who} ${name} ile ilgili "${A.name}" adımını attı.`, tag: 'dünya', country: countryId });
   return { ok: true, accepted: true, msg: `${A.name}: başarılı.` };
 }
 
 export function foreignLeader(state, countryId) { return LEADERS[countryId] || null; }
+export function foreignNote(countryId) { return POWER_NOTES[countryId] || ''; }
 
 // ───────────────────────── İstatistik yardımcıları ─────────────────────────
 export function nationalStats(state) {

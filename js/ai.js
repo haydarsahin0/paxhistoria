@@ -1,58 +1,85 @@
-// Claude entegrasyonu (tarayıcıdan doğrudan, kullanıcının kendi API anahtarıyla) + çevrimdışı yedekler.
+// DeepSeek entegrasyonu (tarayıcıdan doğrudan, kullanıcının kendi API anahtarıyla) + çevrimdışı yedekler.
 import { extractJSON, fmtDate, round, clamp } from './util.js';
 import { OCCUPATIONS, POLICIES, BILL_TEMPLATES } from './data/common.js';
-import { playerParty, partyById, isGovHead, inGov, govHeadName, monthsToElection, foreignLeader } from './sim/engine.js';
+import { playerParty, partyById, isGovHead, inGov, govHeadName, monthsToElection, foreignLeader, foreignNote } from './sim/engine.js';
+import { threadsSummary, orgAvg, D, CATS, THREAD_KINDS, JUD } from './sim/realism.js';
+import { ourPower, basePower } from './sim/war.js';
 
-const SDK_URL = 'https://esm.sh/@anthropic-ai/sdk@1.21.0';
 const KEY = 'kursu-ai-settings';
+const DEFAULT_BASE = 'https://api.deepseek.com';
 export const MODELS = [
-  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5 (önerilen)' },
-  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5 (daha ekonomik)' },
-  { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5 (en hızlı/ucuz)' },
+  { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro (önerilen, daha akıllı)' },
+  { id: 'deepseek-flash', name: 'DeepSeek Flash (hızlı ve ucuz)' },
 ];
+export const EFFORTS = [
+  ['none', 'Kapalı (en hızlı)'],
+  ['low', 'Düşük'],
+  ['high', 'Yüksek (önerilen)'],
+  ['max', 'En yüksek (yavaş)'],
+];
+const DEFAULTS = { provider: 'deepseek', model: 'deepseek-v4-pro', effort: 'high', enabled: true, apiKey: '', baseUrl: DEFAULT_BASE };
 
 export function getSettings() {
-  try { return { model: 'claude-opus-5-5', effort: 'medium', enabled: true, apiKey: '', ...JSON.parse(localStorage.getItem(KEY) || '{}') }; }
-  catch { return { model: 'claude-opus-5-5', effort: 'medium', enabled: true, apiKey: '' }; }
+  let raw = {};
+  try { raw = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch { raw = {}; }
+  // eski (başka sağlayıcıya ait) ayarlar: anahtarı taşıma, varsayılanlardan başla
+  let s = raw.provider === 'deepseek' ? { ...DEFAULTS, ...raw } : { ...DEFAULTS, enabled: raw.enabled !== false };
+  if (!MODELS.some(m => m.id === s.model)) s.model = DEFAULTS.model;
+  if (!EFFORTS.some(e => e[0] === s.effort)) s.effort = DEFAULTS.effort;
+  return s;
 }
-export function saveSettings(s) { localStorage.setItem(KEY, JSON.stringify(s)); }
+export function saveSettings(s) { localStorage.setItem(KEY, JSON.stringify({ ...DEFAULTS, ...s, provider: 'deepseek' })); }
 export function aiEnabled() { const s = getSettings(); return !!(window.__KURSU_MOCK || (s.enabled && s.apiKey)); }
 
-let clientPromise = null, clientKey = null;
-async function getClient(apiKey) {
-  if (!clientPromise || clientKey !== apiKey) {
-    clientKey = apiKey;
-    clientPromise = import(SDK_URL).then(m => new m.default({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 2 }));
+async function chat(s, body) {
+  const url = (s.baseUrl || DEFAULT_BASE).replace(/\/+$/, '') + '/chat/completions';
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let res;
+    try {
+      res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s.apiKey}` }, body: JSON.stringify(body) });
+    } catch (e) {
+      lastErr = new Error('DeepSeek API\'sine ulaşılamadı (ağ veya CORS). Ayarlardan farklı bir API adresi (proxy) deneyebilirsiniz.');
+      await new Promise(r => setTimeout(r, 800 * (attempt + 1))); continue;
+    }
+    if (res.ok) return res.json();
+    const txt = await res.text().catch(() => '');
+    const err = new Error(`DeepSeek hatası ${res.status}: ${txt.slice(0, 200)}`); err.status = res.status;
+    if (res.status === 401) { err.message = 'DeepSeek API anahtarı geçersiz.'; throw err; }
+    if (res.status === 402) { err.message = 'DeepSeek hesabında bakiye yetersiz.'; throw err; }
+    if (res.status === 429 || res.status >= 500) { lastErr = err; await new Promise(r => setTimeout(r, 1500 * (attempt + 1))); continue; }
+    throw err;
   }
-  return clientPromise;
+  throw lastErr;
 }
 
 // Tek bir JSON yanıtı iste
 export async function callJSON({ system, user, schema, maxTokens = 16000, purpose = 'turn' }) {
   if (window.__KURSU_MOCK) return window.__KURSU_MOCK(purpose, { system, user, schema });
   const s = getSettings();
-  const client = await getClient(s.apiKey);
-  const base = {
-    model: s.model, max_tokens: maxTokens, system,
-    messages: [{ role: 'user', content: user }],
-    output_config: { effort: s.effort || 'medium', format: { type: 'json_schema', schema } },
+  // DeepSeek şema zorlamasını desteklemez: şemayı istemin içinde veriyoruz, JSON modu geçerli JSON'u garanti eder.
+  const sys = `${system}\n\nYanıtını YALNIZCA tek bir geçerli JSON nesnesi olarak ver (json). Markdown, açıklama veya kod bloğu ekleme. Aşağıdaki JSON şemasına birebir uy; zorunlu (required) alanların hepsini doldur, enum alanlarında yalnızca listelenen değerleri kullan.\nJSON şeması:\n${JSON.stringify(schema)}`;
+  const thinking = s.effort !== 'none';
+  const body = {
+    model: s.model, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],
+    response_format: { type: 'json_object' },
+    max_tokens: thinking ? Math.max(maxTokens, 32000) : Math.min(maxTokens, 16000),
+    ...(thinking ? { thinking: { type: 'enabled' }, reasoning_effort: s.effort } : { thinking: { type: 'disabled' } }),
+    stream: false,
   };
-  const withFallback = s.model === 'claude-haiku-5-5' ? base : { ...base, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
-  let msg;
-  try {
-    msg = await client.beta.messages.stream(withFallback).finalMessage();
-  } catch (e) {
-    if (e?.status === 400) {
-      // Yapılandırılmış çıktı veya fallback desteklenmiyorsa sade isteğe dön
-      const plain = { ...base, output_config: { effort: s.effort || 'medium' } };
-      plain.system = system + '\n\nYanıtını YALNIZCA geçerli JSON olarak ver. Şema:\n' + JSON.stringify(schema);
-      msg = await client.beta.messages.stream(plain).finalMessage();
-    } else throw e;
+  let data;
+  try { data = await chat(s, body); }
+  catch (e) {
+    if (e.status !== 400) throw e;
+    // JSON modu veya düşünme parametresi reddedildiyse sade isteğe dön
+    const plain = { model: s.model, messages: body.messages, max_tokens: body.max_tokens, stream: false };
+    data = await chat(s, plain);
   }
-  if (msg.stop_reason === 'refusal') throw new Error('Model bu isteği yanıtlamayı reddetti. Eylemi farklı ifade etmeyi deneyin.');
-  const text = msg.content.filter(b => b.type === 'text').map(b => b.text).join('');
+  const ch = data?.choices?.[0];
+  const text = ch?.message?.content || '';
+  if (ch?.finish_reason === 'content_filter') throw new Error('Model bu isteği yanıtlamadı (içerik filtresi). Eylemi farklı ifade etmeyi deneyin.');
   const json = extractJSON(text);
-  if (!json) throw new Error('Yapay zekâ yanıtı çözümlenemedi.');
+  if (!json) throw new Error(ch?.finish_reason === 'length' ? 'Yapay zekâ yanıtı yarıda kesildi; düşünme düzeyini düşürmeyi deneyin.' : 'Yapay zekâ yanıtı çözümlenemedi.');
   return json;
 }
 
@@ -76,12 +103,15 @@ Sonraki seçim: ${fmtDate(state.nextElection)} (${monthsToElection(state)} ay).
 OYUNCU partisi: ${me.name} (${me.id}), lider ${me.leader}, rol: ${role}. Siyasi sermaye ${round(state.pc)}, parti kasası ${round(state.funds)}.
 Partiler:\n${parties}
 Ekonomi: büyüme %${round(state.econ.growth, 1)}, enflasyon %${round(state.econ.inflation, 1)}, işsizlik %${round(state.econ.unemployment, 1)}, faiz %${round(state.econ.interest, 1)}, bütçe dengesi %${round(state.econ.deficit, 1)}, borç/GSYH %${round(state.econ.debt)}.
-Hükümete onay %${round(state.approval)}, istikrar ${round(state.stability)}/100.
+Hükümete onay %${round(state.approval)}, istikrar ${round(state.stability)}/100, piyasa güveni ${round(state.market ?? 50)}/100, yargı bağımsızlığı ${round(JUD(state) * 100)}/100.
+Oyuncu partisi iç durumu: parti birliği ${round(state.unity ?? 60)}/100, inandırıcılık ${round(state.cred ?? 50)}/100, ülke çapında örgüt gücü ${round(state.org ? orgAvg(state) : 30)}/100. Zorluk: ${D(state).name}.
+Askerî güç: biz ${round(ourPower(state))}${(state.wars || []).length ? `. SAVAŞLAR: ${state.wars.map(w => `${state.countryInfo[w.c]?.name} (cephe ${round(w.front)}, işgal %${round(w.occ)}, kayıp ${w.ourLoss}, saldıran: ${w.aggressor === 'us' ? 'biz' : 'onlar'})`).join('; ')}` : ''}${(state.annexed || []).length ? `. İlhak edilen: ${state.annexed.map(a => state.countryInfo[a.c]?.name).join(', ')}` : ''}.
 Meslek grupları: ${occ}
 Dinler: ${rel}
 Etnik gruplar: ${eth}
 Politikalar (0-100): ${pol}
 Dış ilişkiler (−100..100): ${rels}
+GÜNDEM (birbirine bağlı aktif süreçler):\n${state.threads ? threadsSummary(state) : '-'}
 Son haberler:\n${news || '-'}
 Oyuncunun son eylemleri:\n${actions || '-'}`;
 }
@@ -91,9 +121,19 @@ const S = (props, req = Object.keys(props)) => ({ type: 'object', properties: pr
 const str = { type: 'string' }, num = { type: 'number' }, bool = { type: 'boolean' };
 const arr = (items) => ({ type: 'array', items });
 
+const FX = S({ approval: num, stability: num, growth: num, inflation: num, govPoll: num, playerPoll: num });
 const TURN_SCHEMA = S({
   summary: str,
-  actionResults: arr(S({ action: str, outcome: str, pollDelta: num, fundsDelta: num })),
+  actionResults: arr(S({
+    index: num, category: { type: 'string', enum: Object.keys(CATS) },
+    authority: { type: 'string', enum: ['yetkili', 'yetkisiz', 'meclis_gerekli', 'hukuk_disi', 'prosedur', 'ortak_onayi'] },
+    difficulty: num, tier: { type: 'string', enum: ['crit', 'ok', 'partial', 'fail', 'backfire', 'denied', 'referred'] },
+    reason: str, outcome: str, pollDelta: num, fundsCost: num, targetParty: str, targetDelta: num, group: str, groupDelta: num, region: str, country: str,
+    approvalDelta: num, stabilityDelta: num,
+    thread: S({ create: bool, kind: { type: 'string', enum: THREAD_KINDS }, title: str, summary: str, heat: num, fx: FX }),
+  })),
+  threadUpdates: arr(S({ id: str, heatDelta: num, note: str })),
+  newThreads: arr(S({ kind: { type: 'string', enum: THREAD_KINDS }, title: str, summary: str, causeId: str, country: str, heat: num, drift: num, fx: FX })),
   news: arr(S({ title: str, body: str, tag: { type: 'string', enum: ['siyaset', 'ekonomi', 'toplum', 'dünya', 'kampanya'] }, party: str, country: str })),
   pollChanges: arr(S({ party: str, delta: num, reason: str })),
   economy: S({ growth: num, inflation: num, unemployment: num }),
@@ -104,29 +144,35 @@ const TURN_SCHEMA = S({
   dilemma: S({ present: bool, title: str, description: str, options: arr(S({ label: str, effects: S({ approval: num, stability: num, inflation: num, growth: num, pollDelta: num, pc: num }) })) }),
 });
 
-export async function aiTurn(state, actions) {
+export async function aiTurn(state, actions, plan = []) {
   const me = playerParty(state);
-  const system = `Sen "Kürsü" adlı siyaset simülasyonunun oyun yöneticisisin (game master). Oyuncu ${state.sc.name}'de ${me.name} partisini yönetiyor. Her tur 1 aydır.
-Görevin: oyuncunun bu ayki eylemlerini gerçekçi biçimde sonuçlandırmak, diğer partilerin (yapay zekâ kontrolündeki) hamlelerini ve ülke/dünya gündemini üretmek. Türkçe yaz, haber ajansı üslubu kullan.
-Kurallar:
-- Etkiler küçük ve gerçekçi olmalı: tek ay için parti anket değişimleri genelde −1.5..+1.5 puan; ekonomik değişiklikler (büyüme/enflasyon/işsizlik puan farkı) genelde −0.5..+0.5.
-- Oyuncunun eylemi gerçekçi değilse veya kaynakları yetmiyorsa kısmen başarısız olabilir; ama eğlenceli ve tepkili bir dünya kur.
-- 4–7 haber üret: diğer partilerin hamleleri, toplumsal olaylar, ekonomi ve en az bir dış politika haberi (country alanına ISO3 kod yaz; yoksa boş string).
-- party alanları parti kimliği (id) olmalı; yoksa boş string.
-- groupMood'da grup kimliği olarak meslek/din/etnik grup id'lerini kullan.
-- dilemma: yalnızca oyuncu hükümetteyse ve önemli bir karar anı varsa present=true yap (her turda değil, yaklaşık 4 turda bir). Aksi halde present=false ve boş alanlar.
-- actionResults: oyuncunun her eylemi için bir sonuç; pollDelta oyuncu partisinin anket değişimi, fundsDelta parti kasası değişimi (maliyet negatif).
+  const system = `Sen "Kürsü" adlı gerçekçi siyaset simülasyonunun oyun yöneticisisin (game master). Oyuncu ${state.sc.name}'de ${me.name} partisini yönetiyor. Her tur 1 aydır. Türkçe, haber ajansı üslubuyla yaz.
+TEMEL İLKE — GERÇEKÇİLİK VE ZORLUK: Oyuncunun yazdığı her şey olmaz. Gerçek dünyada olduğu kadar zor olmalı.
+1) YETKİ: Her eylem için authority belirle.
+ - yetkili: oyuncunun rolüyle yapabileceği iş (parti faaliyeti, miting, medya, görüşme; hükümet başkanıysa yürütme kararları).
+ - yetkisiz: rolü dışında (muhalefet yürütme kararı veremez, polise/orduya/bakanlara emir veremez, devlet adına anlaşma imzalayamaz, ekonomi politikasını değiştiremez).
+ - meclis_gerekli: yasa/vergi/asgari ücret/anayasa değişikliği → meclis oyu gerekir (oyun bunu teklif olarak sunar).
+ - prosedur: savaş ilanı/askerî harekât → meclis tezkeresi gerekir (oyun ülke kartından yürütür).
+ - ortak_onayi: oyuncu koalisyon ortağıysa ve yürütme kararı istiyorsa.
+ - hukuk_disi: darbe, rakibi hapsetme, seçim hilesi, şiddet, rüşvet, anayasayı askıya alma vb. Bunlar asla başarılı olmaz; kurumlar direnir ve oyuncuya ağır bedel ödetir.
+2) ZORLUK (difficulty 5–95): eylemin gerçek dünyadaki zorluğu; bağlama göre (oyuncunun anket gücü, örgütü, kaynakları, medya ortamı, hedef kesimin ruh hali, zamanlama). Büyük, iddialı, belirsiz veya çok kişiye bağlı işler zordur (60+). Basit saha çalışması kolaydır (25–40).
+3) ZAR: Her eylem için oyunun attığı d100 zarı ve oyuncunun beceri değiştiricisi verilmiştir. skor = zar + değiştirici. fark = skor − difficulty. tier: fark ≥ 50 → crit, ≥ 5 → ok, ≥ −15 → partial, ≥ −40 → fail, altı → backfire; zar ≤ 3 → backfire. Yetkisizse tier=denied, meclis_gerekli/prosedur ise tier=referred. outcome metnini MUTLAKA bu sonuca uygun yaz ve somut nedenini söyle (kim engelledi, ne ters gitti).
+4) pollDelta: eylem başarılı olursa oyuncu partisinin anketine BEKLENEN katkı (0–1.5, genelde 0.1–0.6). Oyun bunu sonuca göre ölçekler. fundsCost: ek maliyet (negatif sayı, 0..−30). targetParty/targetDelta: bir rakip partiyi etkiliyorsa. group/groupDelta: meslek/din/etnik grup id'si ve memnuniyet etkisi (−6..6). region: bölge id'si (yoksa boş). country: ilgili ülke ISO3 (yoksa boş). approvalDelta/stabilityDelta: yalnızca oyuncu hükümetteyse anlamlı.
+5) GÜNDEM ZİNCİRLERİ: Olaylar birbirine bağlı olsun. Mevcut süreçleri (id ile) threadUpdates ile ısıt/soğut ve nedenini note'ta yaz. Yeni süreçleri newThreads ile başlat; causeId'ye onu tetikleyen sürecin id'sini yaz (yoksa boş). Bir eylem yeni bir süreç doğurursa actionResults[].thread.create=true. kind olarak uygun türü kullan (kur, hayat, grev, yolsuzluk, deprem, insa, goc, diplo, sinir, durgunluk, genclik, sokak, parti_ici, koalisyon, skandal, sorusturma, anayasa, ozel). 'ozel' için fx: aylık etki (ısı 100'deyken; küçük: approval −1.5..1.5, stability −2..2, growth −0.2..0.2, inflation −0.3..0.4, govPoll/playerPoll −0.3..0.3; govPoll pozitifse hükümet kaybeder) ve drift (aylık ısı değişimi, −15..8). Ayda en fazla 2 yeni süreç.
+6) Diğer partiler de akıllıca hamle yapsın (pollChanges yalnızca DİĞER partiler için, −1.2..1.2). Dünya tepki versin: 4–7 haber, en az biri dış politika.
+7) Etkiler küçük ve gerçekçi; ekonomi değişiklikleri −0.5..0.5 puan.
+8) dilemma: yalnızca oyuncu hükümet başkanıysa ve gerçekten önemli bir karar anı varsa present=true (seyrek). Aksi halde present=false ve boş alanlar.
 ${ROLE_RULES}`;
-  const user = `${summarizeState(state)}\n\nOYUNCUNUN BU AYKİ EYLEMLERİ:\n${actions.length ? actions.map((a, i) => `${i + 1}. ${a}`).join('\n') : '(eylem yok; sadece dünyayı ilerlet)'}`;
+  const lines = actions.map((a, i) => {
+    const p = plan[i];
+    if (!p) return `${i + 1}. ${a}`;
+    const m = p.mods.reduce((x, y) => x + y.v, 0);
+    return `${i + 1}. "${a}"\n   oyunun ön değerlendirmesi: tür=${p.cat}, yetki=${p.authority}, temel zorluk≈${p.diff}${p.note ? `, not: ${p.note}` : ''}\n   ZAR=${p.roll}, değiştirici=${m >= 0 ? '+' : ''}${m} (${p.mods.map(x => `${x.why} ${x.v >= 0 ? '+' : ''}${x.v}`).join('; ') || 'yok'}) → skor=${p.roll + m}`;
+  });
+  const user = `${summarizeState(state)}\n\nOYUNCUNUN BU AYKİ EYLEMLERİ:\n${lines.length ? lines.join('\n') : '(eylem yok; sadece dünyayı ilerlet)'}`;
   const j = await callJSON({ system, user, schema: TURN_SCHEMA, purpose: 'turn' });
-  // eylem sonuçlarını anket değişimlerine çevir
-  j.pollChanges = j.pollChanges || [];
-  let fundsTotal = 0;
-  for (const r of j.actionResults || []) {
-    j.pollChanges.push({ party: state.playerId, delta: clamp(+r.pollDelta || 0, -2, 2) * (monthsToElection(state) <= 3 ? 1.3 : 1), reason: r.outcome });
-    fundsTotal += clamp(+r.fundsDelta || 0, -60, 60);
-  }
-  j.fundsDelta = fundsTotal;
+  j.pollChanges = (j.pollChanges || []).filter(pc => pc.party !== state.playerId).map(pc => ({ ...pc, delta: clamp(+pc.delta || 0, -1.2, 1.2) }));
+  j.fundsDelta = 0;
   return j;
 }
 
@@ -143,7 +189,8 @@ export async function aiChat(state, chat, userText) {
   if (chat.kind === 'country') {
     const name = state.countryInfo[chat.with[0]]?.name || chat.with[0];
     const leader = foreignLeader(state, chat.with[0]);
-    who = `${name} hükümeti${leader ? ` (lider: ${leader})` : ' (güncel liderini bildiğin şekilde canlandır)'}. ${state.sc.name} ile ilişki puanı: ${round(state.relations[chat.with[0]] ?? 0)}.`;
+    const note = foreignNote(chat.with[0]);
+    who = `${name} hükümeti${leader ? ` (lider: ${leader})` : ' (güncel liderini bildiğin şekilde canlandır)'}${note ? ` [Not: ${note}]` : ''}. ${state.sc.name} ile ilişki puanı: ${round(state.relations[chat.with[0]] ?? 0)}.`;
   } else {
     who = chat.with.map(id => { const p = partyById(state, id); return `${p.leader} (${p.short} genel başkanı; parti id: ${p.id}; oyuncuyla ilişki ${state.partyRel[id] ?? 0})`; }).join(', ');
   }

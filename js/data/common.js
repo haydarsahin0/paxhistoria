@@ -89,46 +89,33 @@ export const DIPLO_ACTIONS = [
 
 // Çevrimdışı olay havuzu (yapay zekâ kapalıyken). {X} = rastgele ülke, {P} = rastgele parti, {L} = lider
 export const OFFLINE_EVENTS = [
-  { title: 'Küresel petrol fiyatları yükseldi', body: 'Orta Doğu\'daki gerilim nedeniyle petrol fiyatları %12 arttı.', econ: { inflation: 0.8, growth: -0.2 }, tag: 'dünya' },
+  { title: 'Küresel petrol fiyatları yükseldi', body: 'Orta Doğu\'daki gerilim nedeniyle petrol fiyatları %12 arttı.', econ: { inflation: 0.8, growth: -0.2 }, tag: 'dünya', thread: { kind: 'hayat', heat: 20 } },
   { title: 'İhracatta rekor', body: 'Aylık ihracat tüm zamanların en yüksek seviyesine ulaştı.', econ: { growth: 0.3 }, approval: 1, tag: 'ekonomi' },
-  { title: 'Büyük grev dalgası', body: 'Metal ve tekstil sektöründe on binlerce işçi greve çıktı.', occ: { worker: -4 }, stability: -3, tag: 'toplum' },
-  { title: 'Üniversitelerde protesto', body: 'Öğrenciler barınma ve burs sorunları için yürüyüş yaptı.', occ: { student: -5 }, stability: -2, tag: 'toplum' },
-  { title: 'Kuraklık alarmı', body: 'Yağışların ortalamanın altında kalması tarımsal üretimi tehdit ediyor.', occ: { farmer: -6 }, econ: { inflation: 0.4 }, tag: 'toplum' },
+  { title: 'Büyük grev dalgası', body: 'Metal ve tekstil sektöründe on binlerce işçi greve çıktı.', occ: { worker: -4 }, stability: -3, tag: 'toplum', thread: { kind: 'grev', heat: 40 } },
+  { title: 'Üniversitelerde protesto', body: 'Öğrenciler barınma ve burs sorunları için yürüyüş yaptı.', occ: { student: -5 }, stability: -2, tag: 'toplum', thread: { kind: 'genclik', heat: 35 } },
+  { title: 'Kuraklık alarmı', body: 'Yağışların ortalamanın altında kalması tarımsal üretimi tehdit ediyor.', occ: { farmer: -6 }, econ: { inflation: 0.4 }, tag: 'toplum', thread: { kind: 'ozel', title: 'Kuraklık ve gıda fiyatları', heat: 40, drift: -6, fx: { inflation: 0.15, approval: -0.4 } } },
   { title: 'Turizmde güçlü sezon', body: 'Yabancı ziyaretçi sayısı beklentileri aştı.', occ: { service: 3, artisan: 2 }, econ: { growth: 0.2 }, tag: 'ekonomi' },
   { title: 'Kredi notu görünümü iyileşti', body: 'Uluslararası bir kredi derecelendirme kuruluşu görünümü "pozitif"e çevirdi.', econ: { growth: 0.2, inflation: -0.2 }, tag: 'ekonomi' },
-  { title: 'Kur dalgalanması', body: 'Yerel para birimi bir haftada sert değer kaybetti.', econ: { inflation: 1.2, growth: -0.3 }, approval: -2, tag: 'ekonomi' },
-  { title: '{X} ile diplomatik gerilim', body: '{X} dışişleri bakanlığının açıklaması tepki çekti.', rel: -10, tag: 'dünya' },
+  { title: 'Kur dalgalanması', body: 'Yerel para birimi bir haftada sert değer kaybetti.', econ: { inflation: 1.2, growth: -0.3 }, approval: -2, tag: 'ekonomi', thread: { kind: 'kur', heat: 40 } },
+  { title: '{X} ile diplomatik gerilim', body: '{X} dışişleri bakanlığının açıklaması tepki çekti.', rel: -10, tag: 'dünya', thread: { kind: 'diplo', heat: 35 } },
   { title: '{X} ile yakınlaşma', body: '{X} ile yürütülen temaslar olumlu sonuçlandı.', rel: 8, tag: 'dünya' },
-  { title: 'Büyük deprem', body: 'Şiddetli bir deprem can ve mal kaybına yol açtı; kurtarma çalışmaları sürüyor.', stability: -4, econ: { growth: -0.4 }, approval: -1, tag: 'toplum', rare: true },
+  { title: 'Büyük deprem', body: 'Şiddetli bir deprem can ve mal kaybına yol açtı; kurtarma çalışmaları sürüyor.', stability: -4, econ: { growth: -0.4 }, approval: -1, tag: 'toplum', rare: true, thread: { kind: 'deprem', heat: 90 } },
   { title: '{P} yeni ekonomi programını açıkladı', body: '{L} "Herkese adil gelir" başlıklı programı tanıttı.', party: 'random', poll: 0.4, tag: 'siyaset' },
   { title: '{P} içinde istifa krizi', body: 'Partinin bazı il başkanları istifa etti.', party: 'random', poll: -0.5, tag: 'siyaset' },
   { title: '{L} büyük bir miting düzenledi', body: '{P} lideri on binlerce kişiye seslendi.', party: 'random', poll: 0.3, tag: 'kampanya' },
-  { title: 'Yolsuzluk iddiaları gündemde', body: 'Bir kamu ihalesiyle ilgili iddialar yeni bir soruşturma başlattı.', approval: -2, stability: -1, tag: 'siyaset' },
+  { title: 'Yolsuzluk iddiaları gündemde', body: 'Bir kamu ihalesiyle ilgili iddialar yeni bir soruşturma başlattı.', approval: -2, stability: -1, tag: 'siyaset', thread: { kind: 'yolsuzluk', heat: 40 } },
+  { title: 'Göçmen teknesi faciası', body: 'Kıyıda batan teknede onlarca kişi hayatını kaybetti; göç tartışması alevlendi.', tag: 'toplum', thread: { kind: 'goc', heat: 35 } },
+  { title: 'Siber saldırı', body: 'Kamu kurumlarına yönelik büyük bir siber saldırı e-devlet hizmetlerini aksattı.', stability: -2, tag: 'toplum', thread: { kind: 'ozel', title: 'Siber güvenlik krizi', heat: 35, drift: -8, fx: { stability: -1, approval: -0.4 } } },
   { title: 'Teknoloji yatırımı', body: 'Küresel bir teknoloji şirketi ülkede bölgesel merkez kuracağını açıkladı.', occ: { whitecollar: 3 }, econ: { growth: 0.15 }, tag: 'ekonomi' },
 ];
 
 // Çevrimdışı ikilemler (oyuncu hükümetteyken)
 export const OFFLINE_DILEMMAS = [
   {
-    title: 'Sendikalar genel grev çağrısı yaptı', description: 'Büyük işçi konfederasyonları ücret artışı talebiyle genel grev ilan etti.',
-    options: [
-      { label: 'Taleplerin bir kısmını kabul et', effects: { occ: { worker: 6, capitalist: -4 }, inflation: 0.5, pc: -5 } },
-      { label: 'Grevi yasakla', effects: { occ: { worker: -10 }, stability: -4, approval: -1 } },
-      { label: 'Arabulucu ata, zaman kazan', effects: { occ: { worker: -2 }, pc: -2 } },
-    ],
-  },
-  {
-    title: 'Sınırda göç dalgası', description: 'Komşu bölgedeki çatışmalar nedeniyle on binlerce kişi sınıra dayandı.',
-    options: [
-      { label: 'Sınırı kapat', effects: { tags: { nationalist: 6, minority: -3 }, rel: -5, approval: 1 } },
-      { label: 'İnsani koridor aç', effects: { tags: { nationalist: -6 }, rel: 8, deficit: -0.1 } },
-    ],
-  },
-  {
     title: 'Büyük banka iflasın eşiğinde', description: 'Ülkenin en büyük bankalarından biri likidite krizinde.',
     options: [
-      { label: 'Devlet kurtarsın', effects: { deficit: -0.6, occ: { capitalist: 6, worker: -3 }, growth: 0.2 } },
-      { label: 'Batmasına izin ver', effects: { growth: -0.8, unemployment: 0.4, occ: { capitalist: -8 } } },
+      { label: 'Devlet kurtarsın', effects: { deficit: -0.6, occ: { capitalist: 6, worker: -3 }, growth: 0.2, market: 4 } },
+      { label: 'Batmasına izin ver', effects: { growth: -0.8, unemployment: 0.4, occ: { capitalist: -8 }, market: -8 } },
     ],
   },
   {

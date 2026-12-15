@@ -3,6 +3,7 @@ import { clamp, hashColor, mix, scaleColor, esc } from '../util.js';
 import { regionalShares, districtShares, regionApproval, partyById } from '../sim/engine.js';
 import { OCC } from '../data/common.js';
 import { gbDistrictOf } from '../data/gb.js';
+import { flagSrc } from './icons.js';
 
 // Atlas paleti
 export const RAMP = ['#f2e8cf', '#e6cf95', '#d4a35a', '#b06a33', '#7a3320', '#4a1c14'];
@@ -47,6 +48,43 @@ function areaOfRings(rings) {
   return a;
 }
 
+// Yatay/dikey kirişler: (x,y) noktasından halkanın kenarlarına uzaklık
+function chord(ring, x, y, vertical) {
+  let lo = -Infinity, hi = Infinity;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    let [ax, ay] = ring[j], [bx, by] = ring[i];
+    if (vertical) { [ax, ay] = [ay, ax]; [bx, by] = [by, bx]; }
+    const px = vertical ? y : x, py = vertical ? x : y;
+    if ((ay > py) === (by > py)) continue;
+    const ix = ax + (py - ay) / (by - ay) * (bx - ax);
+    if (ix < px) { if (ix > lo) lo = ix; } else if (ix < hi) hi = ix;
+  }
+  const c = vertical ? y : x;
+  return Math.min(c - lo, hi - c);
+}
+// Ülke adı için sınırlar içindeki en geniş yatay alan
+function labelSpot(d, lx, ly) {
+  const rings = parseRings(d);
+  let main = rings[0], best = -1;
+  for (const r of rings) { const a = areaOfRings([r]); if (a > best) { best = a; main = r; } }
+  if (!main || main.length < 3) return null;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of main) { if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y; }
+  const cands = [[lx, ly]];
+  const N = 9;
+  for (let i = 1; i < N; i++) for (let j = 1; j < N; j++) cands.push([x0 + (x1 - x0) * i / N, y0 + (y1 - y0) * j / N]);
+  let top = null;
+  for (const [x, y] of cands) {
+    if (!pointInRings(x, y, [main])) continue;
+    const hw = chord(main, x, y, false), vh = chord(main, x, y, true);
+    if (!isFinite(hw) || !isFinite(vh)) continue;
+    // geniş ve yeterince yüksek yer; yazının ortası bu nokta
+    const score = Math.min(hw, vh * 4) + (x === lx && y === ly ? 0.05 * hw : 0);
+    if (!top || score > top.score) top = { x, y, hw, vh, score };
+  }
+  return top;
+}
+
 export class GameMap {
   constructor(container, { onSelect, onHover } = {}) {
     this.c = container; this.onSelect = onSelect; this.onHover = onHover;
@@ -54,7 +92,9 @@ export class GameMap {
     this.svg = el('svg', { class: 'map-svg', preserveAspectRatio: 'xMidYMid meet' }, container);
     const defs = el('defs', {}, this.svg);
     defs.innerHTML = `
-      <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="4" fill="#e3d6b6"/><line x1="0" y1="0" x2="0" y2="4" stroke="#9c8b68" stroke-width="1"/></pattern>`;
+      <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="4" fill="#e3d6b6"/><line x1="0" y1="0" x2="0" y2="4" stroke="#9c8b68" stroke-width="1"/></pattern>
+      <pattern id="warhatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><rect width="6" height="6" fill="#d9a48c"/><line x1="0" y1="0" x2="0" y2="6" stroke="#8e2a22" stroke-width="2.2"/></pattern>
+      <pattern id="annexhatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="${PAPER}"/><line x1="0" y1="0" x2="0" y2="5" stroke="#b9a57a" stroke-width="1.2"/></pattern>`;
     this.H = 1336.2;
     el('rect', { x: -2000, y: -2000, width: 6000, height: 6000, fill: 'transparent' }, this.svg);
     this.gGrat = el('g', { class: 'graticule' }, this.svg);
@@ -94,9 +134,14 @@ export class GameMap {
     const all = world.countries.map(c => c.d).join('');
     for (const k of ['c3', 'c2', 'c1']) el('path', { d: all, class: k }, this.gCoast);
     const lf = document.createDocumentFragment();
+    this.cLabs = [];
     for (const c of world.countries.slice().sort((a, b) => (b.pop || 0) - (a.pop || 0))) {
-      const t = el('text', { x: c.lx, y: c.ly, class: 'lab country-lab' + ((c.pop || 0) > 25e6 ? ' big' : (c.pop || 0) > 4e6 ? ' mid' : ' small') });
+      const sp = labelSpot(c.d, c.lx, c.ly);
+      if (!sp) continue;
+      const t = el('text', { x: sp.x, y: sp.y, dy: '0.35em', class: 'lab country-lab' });
       t.textContent = c.name; lf.appendChild(t);
+      // büyük harf + harf aralığı ≈ 0.8em/karakter
+      this.cLabs.push({ t, id: c.id, w: sp.hw * 2, h: sp.vh * 2, n: [...c.name].length * 0.8 + 0.4, cap: (c.pop || 0) > 25e6 ? 13 : (c.pop || 0) > 4e6 ? 11.5 : 10, shown: null, fs: 0 });
     }
     this.gLabC.appendChild(lf);
   }
@@ -216,6 +261,7 @@ export class GameMap {
     }
     if (m === 'occupation') return { color: scaleColor((r.occ[this.sub] || 0) / (Math.max(...Object.values(state.sc.regions).map(x => x.occ[this.sub] || 0)) || 1)) };
     if (m === 'approval') return { color: scaleColor(clamp((regionApproval(state, r) - 25) / 40, 0, 1), APPROVAL_RAMP) };
+    if (m === 'org') return { color: scaleColor(clamp((state.org?.[rid] ?? 0) / 80, 0, 1), ['#efe5cb', '#d8c99c', '#a9a46a', '#6e8a4f', '#3c6440', '#1f3d2b']) };
     if (m === 'income') return { color: scaleColor(clamp((r.income - 0.5) / 1.1, 0, 1)) };
     if (m === 'urban') return { color: scaleColor(clamp(r.urban ?? .5, 0, 1)) };
     if (m === 'education') return { color: scaleColor(clamp((r.edu?.uni || 0) / 50, 0, 1)) };
@@ -234,6 +280,9 @@ export class GameMap {
     const me = state.sc.id;
     for (const [id, p] of Object.entries(this.countryEls)) {
       if (id === me) { p.style.fill = PAPER; continue; }
+      if (state.annexed?.some(x => x.c === id)) { p.style.fill = 'url(#annexhatch)'; continue; }
+      if (state.wars?.some(w => w.c === id)) { p.style.fill = 'url(#warhatch)'; continue; }
+      if (state.puppets?.some(x => x.c === id)) { p.style.fill = mix(PAPER, '#c79c3e', 0.55); continue; }
       if (this.worldMode === 'diplomacy') {
         const r = state.relations[id] ?? 0;
         p.style.fill = r >= 0 ? mix('#d9cdb0', '#3f7a4f', r / 100) : mix('#d9cdb0', '#9e2b25', -r / 100);
@@ -282,14 +331,37 @@ export class GameMap {
   }
 
   // ───────── görünüm ─────────
+  // Hareket sırasında: yalnızca CSS dönüşümü (GPU), bırakınca gerçek çizim
+  rect() { const r = this.c.getBoundingClientRect(); return r.width ? r : { left: 0, top: 0, width: 1, height: 1 }; }
+  kOf(vb, rect) { return Math.min(rect.width / vb.w, rect.height / vb.h) || 1; }
+  preview(commitIn = 160) {
+    const c = this._cvb; if (!c) return this.applyVB();
+    const rect = this.rect();
+    const k0 = this.kOf(c, rect), k1 = this.kOf(this.vb, rect);
+    const off0x = (rect.width - c.w * k0) / 2, off0y = (rect.height - c.h * k0) / 2;
+    const off1x = (rect.width - this.vb.w * k1) / 2, off1y = (rect.height - this.vb.h * k1) / 2;
+    const sc = k1 / k0;
+    const tx = off1x - sc * off0x + (c.x - this.vb.x) * k1, ty = off1y - sc * off0y + (c.y - this.vb.y) * k1;
+    this.svg.style.transform = `translate(${tx}px, ${ty}px) scale(${sc})`;
+    this.svg.classList.add('moving');
+    clearTimeout(this._ct);
+    if (commitIn != null) this._ct = setTimeout(() => this.applyVB(), commitIn);
+  }
   applyVB() {
+    clearTimeout(this._ct);
     const { x, y, w, h } = this.vb;
+    this._cvb = { ...this.vb };
     this.svg.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
-    const rect = this.svg.getBoundingClientRect();
+    this.svg.style.transform = '';
+    this.svg.classList.remove('moving');
+    const rect = this.rect();
     const k = Math.min(rect.width / w, rect.height / h) || 1;
     this.k = k;
     const fs = (px) => `${px / k}px`;
-    this.gLabC.style.fontSize = fs(11);
+    this.fitCountryLabels(k);
+    // tarama desenleri ekranda sabit kalınlıkta görünsün
+    const ps = Math.max(0.02, 1.6 / k);
+    for (const [id, r] of [['warhatch', -45], ['annexhatch', 45]]) this.svg.querySelector('#' + id)?.setAttribute('patternTransform', `rotate(${r}) scale(${ps})`);
     this.gLab1.style.fontSize = fs(11);
     this.gLab2.style.fontSize = fs(9.5);
     const bw = this.bbox?.w || 100;
@@ -306,6 +378,21 @@ export class GameMap {
     if (!this._lk || Math.abs(k - this._lk) / this._lk > 0.04) {
       this._lk = k;
       for (const g of [this.gLab1, this.gLab2]) for (const t of g.children) if (t._rw !== undefined) t.style.display = t._rw * k >= t._need ? '' : 'none';
+    }
+  }
+
+  // Ülke adları: yalnızca sınırlarının içine sığıyorsa, küçük puntoyla
+  fitCountryLabels(k) {
+    if (!this.cLabs) return;
+    const hideOwn = this.adm1?.length && this.bbox && this.vb.w / this.bbox.w < 5;
+    for (const L of this.cLabs) {
+      let px = Math.min(L.cap, (L.w * k * 0.9) / L.n);
+      let ok = px >= 8 && L.h * k >= px * 1.5;
+      if (hideOwn && L.id === this.a3) ok = false;
+      if (!ok) { if (L.shown !== false) { L.t.style.display = 'none'; L.shown = false; } continue; }
+      if (L.shown !== true) { L.t.style.display = ''; L.shown = true; }
+      px = Math.round(px * 2) / 2;
+      if (px !== L.fs || L.k !== k) { L.fs = px; L.k = k; L.t.style.fontSize = `${px / k}px`; }
     }
   }
 
@@ -329,42 +416,46 @@ export class GameMap {
     const step = (now) => {
       const t = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - t, 3);
       for (const k of ['x', 'y', 'w', 'h']) this.vb[k] = from[k] + (target[k] - from[k]) * e;
-      this.applyVB();
-      if (t < 1) requestAnimationFrame(step);
+      if (t < 1) { this.preview(null); requestAnimationFrame(step); } else this.applyVB();
     };
     requestAnimationFrame(step);
   }
-  zoomAt(factor, cx, cy) {
-    const rect = this.svg.getBoundingClientRect();
+  zoomAt(factor, cx, cy, commitIn = 180) {
+    const rect = this.rect();
     const { x, y, w, h } = this.vb;
     const k = Math.min(rect.width / w, rect.height / h);
     const offX = (rect.width - w * k) / 2, offY = (rect.height - h * k) / 2;
     const px = x + (cx - rect.left - offX) / k, py = y + (cy - rect.top - offY) / k;
     const nw = clamp(w / factor, 3, W * 1.6), nh = nw * h / w;
     this.vb = { x: px - (px - x) * nw / w, y: py - (py - y) * nh / h, w: nw, h: nh };
-    this.applyVB();
+    this.preview(commitIn);
   }
 
   bindEvents() {
     const s = this.svg;
     const pts = new Map();
     let last = null, moved = 0, pinch = null, raf = 0;
-    const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; this.applyVB(); }); };
-    s.addEventListener('wheel', (e) => { e.preventDefault(); this.zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY); }, { passive: false });
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; this.preview(null); }); };
+    s.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+      this.zoomAt(Math.exp(-clamp(dy, -240, 240) * 0.0015), e.clientX, e.clientY);
+    }, { passive: false });
     s.addEventListener('pointerdown', (e) => {
       s.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (pts.size === 1) { last = { x: e.clientX, y: e.clientY }; moved = 0; this._downTarget = e.target; }
       if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) }; }
     });
     s.addEventListener('pointermove', (e) => {
-      if (!pts.has(e.pointerId)) { if (e.pointerType === 'mouse') this.hover(e); return; }
+      if (!pts.has(e.pointerId)) { if (e.pointerType === 'mouse' && !this.svg.classList.contains('moving')) this.hover(e); return; }
       pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (pts.size === 2 && pinch) {
         const [a, b] = [...pts.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
-        this.zoomAt(d / pinch.d, (a.x + b.x) / 2, (a.y + b.y) / 2); pinch.d = d; moved += 10; return;
+        this.zoomAt(d / pinch.d, (a.x + b.x) / 2, (a.y + b.y) / 2, null); pinch.d = d; moved += 10; return;
       }
       if (pts.size === 1 && last) {
-        const rect = s.getBoundingClientRect(); const k = Math.min(rect.width / this.vb.w, rect.height / this.vb.h);
+        const k = this.kOf(this.vb, this.rect());
+        if (moved > 4) this.onHover?.(null);
         const dx = e.clientX - last.x, dy = e.clientY - last.y; moved += Math.abs(dx) + Math.abs(dy);
         this.vb.x -= dx / k; this.vb.y -= dy / k; last = { x: e.clientX, y: e.clientY }; schedule();
       }
@@ -374,6 +465,8 @@ export class GameMap {
       if (pts.size < 2) pinch = null;
       if (pts.size === 0) {
         if (moved < 6 && this._downTarget) this.click(this._downTarget);
+        else if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        if (moved >= 6) this.applyVB();
         last = null;
       } else { const p = [...pts.values()][0]; last = { x: p.x, y: p.y }; }
     };
@@ -389,11 +482,11 @@ export class GameMap {
   }
   hover(e) {
     const t = e.target;
-    let label = null;
+    let label = null, flag = null;
     if (t.dataset?.a2) { const d = this.adm2.find(x => x.id === t.dataset.a2); label = d && `${d.name} · ${this.state?.sc.regions[d.district]?.name || ''}`; }
     else if (t.dataset?.a1) { const f = this.adm1.find(x => x.id === t.dataset.a1); label = f && (this.state?.sc.regions[f.district]?.name || f.name) + (this.sc?.districtOf === 'gb' ? ` · ${f.name}` : ''); }
-    else if (t.dataset?.c) label = this.world.countries.find(c => c.id === t.dataset.c)?.name;
-    this.onHover?.(label ? { label: esc(label), x: e.clientX, y: e.clientY } : null);
+    else if (t.dataset?.c) { const c = this.world.countries.find(c => c.id === t.dataset.c); if (c) label = c.name, flag = c.iso2; }
+    this.onHover?.(label ? { label: (flagSrc(flag) ? `<img class="tt-flag" src="${flagSrc(flag)}" alt="">` : '') + esc(label), x: e.clientX, y: e.clientY } : null);
   }
 }
 
