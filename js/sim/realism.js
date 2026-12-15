@@ -43,6 +43,8 @@ export function ensure(state, worldCountries) {
   state.govSince = state.govSince ?? (state.t - 48); // mevcut hükümet en az birkaç yıldır iş başında varsayılır
   state._lastHead = state._lastHead ?? state.gov?.head;
   state.reports = state.reports || [];
+  HOOKS.ensureWorld?.(state);
+  HOOKS.ensureArmy?.(state);
   if (worldCountries) for (const c of worldCountries) {
     const ci = state.countryInfo[c.id];
     if (ci && !ci.nb) Object.assign(ci, { nb: c.nb || [], cont: c.cont, lx: c.lx, ly: c.ly });
@@ -747,6 +749,8 @@ export function monthEnd(state, rng, rep) {
   for (const l of due) pollFx(state, l.p, l.d, rep, l.src);
   stepThreads(state, rng, rep);
   HOOKS.stepWars?.(state, rng, rep);
+  HOOKS.worldMonth?.(state, rng, rep);
+  HOOKS.armyMonth?.(state, rng, rep);
   // parti birliği
   const ref = state.elections[0]?.national?.[state.playerId] ?? state.startPoll;
   const ut = 62 + clamp((me.poll - ref) * 2.5, -25, 20) + (inGov(state) ? 6 : 0);

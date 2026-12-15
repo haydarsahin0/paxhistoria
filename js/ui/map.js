@@ -100,10 +100,12 @@ export class GameMap {
     this.gGrat = el('g', { class: 'graticule' }, this.svg);
     this.gCoast = el('g', { class: 'coast' }, this.svg);
     this.gCountries = el('g', { class: 'countries' }, this.svg);
+    this.gOcc = el('g', { class: 'occ' }, this.svg);
     this.gAdm1 = el('g', { class: 'adm1' }, this.svg);
     this.gAdm2 = el('g', { class: 'adm2' }, this.svg);
     this.gAdm1Lines = el('g', { class: 'adm1-lines' }, this.svg);
     this.gBorder = el('g', { class: 'border' }, this.svg);
+    this.gWarM = el('g', { class: 'war-marks' }, this.svg);
     this.gSel = el('g', { class: 'selection' }, this.svg);
     this.gLabels = el('g', { class: 'labels' }, this.svg);
     this.gLabC = el('g', { class: 'lab-c' }, this.gLabels);
@@ -278,16 +280,29 @@ export class GameMap {
     this.state = state;
     if (!this.world) return;
     const me = state.sc.id;
+    const W = state.W;
+    let maxTen = null;
+    if (this.worldMode === 'conflict' && W) { maxTen = {}; for (const [k, v] of Object.entries(W.ten)) for (const c of k.split('|')) maxTen[c] = Math.max(maxTen[c] || 0, v); }
     for (const [id, p] of Object.entries(this.countryEls)) {
       if (id === me) { p.style.fill = PAPER; continue; }
+      const own = W?.owner[id];
+      if (own) { p.style.fill = own === me ? 'url(#annexhatch)' : atlasColor(own); p.classList.add('absorbed'); continue; }
+      p.classList.remove('absorbed');
+      if (maxTen) {
+        const war = W.wars.some(w => w.kind === 'inter' && (w.a === id || w.b === id)) || state.wars?.some(w => w.c === id);
+        const civ = W.wars.some(w => w.kind === 'civil' && w.b === id);
+        p.style.fill = war ? '#a3342a' : civ ? '#c8743a' : W.crises.some(c => c.a === id || c.b === id) ? '#d89a45' : mix('#e2d8bf', '#c9a44c', clamp(((maxTen[id] || 0) - 15) / 70, 0, 1));
+        continue;
+      }
       if (state.annexed?.some(x => x.c === id)) { p.style.fill = 'url(#annexhatch)'; continue; }
       if (state.wars?.some(w => w.c === id)) { p.style.fill = 'url(#warhatch)'; continue; }
       if (state.puppets?.some(x => x.c === id)) { p.style.fill = mix(PAPER, '#c79c3e', 0.55); continue; }
       if (this.worldMode === 'diplomacy') {
         const r = state.relations[id] ?? 0;
         p.style.fill = r >= 0 ? mix('#d9cdb0', '#3f7a4f', r / 100) : mix('#d9cdb0', '#9e2b25', -r / 100);
-      } else p.style.fill = atlasColor(id);
+      } else p.style.fill = W?.c[id]?.puppetOf ? mix(atlasColor(id), atlasColor(W.c[id].puppetOf), 0.55) : atlasColor(id);
     }
+    this.drawConflicts(state);
     if (!this.adm1?.length) return;
     const shares = (this.mode === 'party') ? regionalShares(state) : null;
     this._shares = shares;
@@ -347,8 +362,76 @@ export class GameMap {
     clearTimeout(this._ct);
     if (commitIn != null) this._ct = setTimeout(() => this.applyVB(), commitIn);
   }
+  // İşgal bantları (işgalcinin rengiyle, işgalci tarafa bakan kısımda) ve cephe işaretleri
+  bboxOf(id) { this._bb = this._bb || {}; if (!this._bb[id]) { try { const b = this.countryEls[id]?.getBBox(); if (b && b.width) this._bb[id] = b; } catch { } } return this._bb[id]; }
+  occPattern(by) {
+    const id = 'occ-' + by;
+    if (!this.svg.querySelector('#' + id)) {
+      const defs = this.svg.querySelector('defs');
+      const col = by === '_reb' ? '#8a8174' : by === this.a3 ? '#c9b98f' : atlasColor(by);
+      defs.insertAdjacentHTML('beforeend', `<pattern id="${id}" class="occpat" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-35) scale(${this._ps || 1})"><rect width="6" height="6" fill="${mix(col, '#5a3a22', 0.22)}"/><line x1="0" y1="0" x2="0" y2="6" stroke="${by === '_reb' ? '#4a1f1a' : '#6b1f17'}" stroke-opacity=".8" stroke-width="2.2"/></pattern>`);
+    }
+    return `url(#${id})`;
+  }
+  drawConflicts(state) {
+    const W = state.W, me = state.sc.id;
+    if (!W) return;
+    const occs = [];
+    const nm = (c) => state.countryInfo[c]?.name || c;
+    for (const f of W.frozen) if (!W.owner[f.of]) occs.push({ by: f.by, of: f.of, occ: f.occ, tip: `${nm(f.by)} kontrolündeki ${nm(f.of)} toprakları (%${Math.round(f.occ)}, donmuş çatışma)` });
+    for (const w of W.wars) {
+      if (w.kind === 'civil') occs.push({ by: '_reb', of: w.b, occ: w.occ, war: w.intensity >= 0.35, tip: `${nm(w.b)}: ${w.rebels} kontrolü %${Math.round(w.occ)}` });
+      else occs.push({ by: w.a, of: w.b, occ: w.occ, war: true, tip: `${nm(w.a)}–${nm(w.b)} savaşı · işgal %${Math.round(w.occ)}${w.remote ? ' · hava saldırıları' : ''}` });
+    }
+    for (const w of state.wars || []) occs.push({ by: me, of: w.c, occ: w.occ || 0, war: true, tip: `${nm(me)}–${nm(w.c)} savaşı · işgal %${Math.round(w.occ || 0)}` });
+    const sig = occs.map(o => `${o.by}${o.of}${Math.round(o.occ)}${o.war ? 1 : 0}`).join();
+    if (sig === this._occSig) return;
+    this._occSig = sig;
+    this.gOcc.innerHTML = ''; this.gWarM.innerHTML = '';
+    const ctr = (b) => [b.x + b.width / 2, b.y + b.height / 2];
+    for (const o of occs) {
+      const b = this.bboxOf(o.of); if (!b) continue;
+      const c0 = ctr(b);
+      let ux, uy;
+      this._pt = this._pt || Object.fromEntries(this.world.countries.map(c => [c.id, [c.lx, c.ly]]));
+      const p0 = this._pt[o.of] || c0, p1 = o.by !== '_reb' && o.by !== o.of && this._pt[o.by];
+      if (p1) { ux = p1[0] - p0[0]; uy = p1[1] - p0[1]; }
+      else { let h = 0; for (const ch of o.of) h = (h * 31 + ch.charCodeAt(0)) >>> 0; const a = (h % 360) * Math.PI / 180; ux = Math.cos(a); uy = Math.sin(a); }
+      const L = Math.hypot(ux, uy) || 1; ux /= L; uy /= L;
+      const vx = -uy, vy = ux;
+      // ülkenin içindeki noktaları örnekleyip işgal oranına karşılık gelen kesme çizgisini bul (alan oranı)
+      const pe = this.countryEls[o.of], pr = [];
+      for (let i = 0; i < 24; i++) for (let j = 0; j < 24; j++) {
+        const x = b.x + (i + 0.5) / 24 * b.width, y = b.y + (j + 0.5) / 24 * b.height;
+        let inside = true; try { inside = pe.isPointInFill(new DOMPoint(x, y)); } catch { }
+        if (inside) pr.push(x * ux + y * uy);
+      }
+      if (!pr.length) pr.push(c0[0] * ux + c0[1] * uy);
+      pr.sort((a, b2) => a - b2);
+      const q = (f) => pr[clamp(Math.floor((1 - f) * pr.length), 0, pr.length - 1)];
+      const mx = pr[pr.length - 1] + 1, big = (b.width + b.height) * 2;
+      const f = clamp(o.occ / 100, 0, 1);
+      if (f > 0.005) {
+        const t = q(f);
+        const cv = c0[0] * vx + c0[1] * vy;
+        const P = (a, v) => `${a * ux + v * vx},${a * uy + v * vy}`;
+        const cid = 'cp-' + o.of;
+        if (!this.svg.querySelector('#' + cid)) this.svg.querySelector('defs').insertAdjacentHTML('beforeend', `<clipPath id="${cid}"><path d="${this.countryEls[o.of].getAttribute('d')}"/></clipPath>`);
+        const poly = el('polygon', { points: [P(t, cv - big), P(mx + big, cv - big), P(mx + big, cv + big), P(t, cv + big)].join(' '), 'clip-path': `url(#${cid})`, fill: this.occPattern(o.by) }, this.gOcc);
+        el('title', {}, poly).textContent = o.tip;
+      }
+      if (o.war) {
+        const t = q(Math.max(f, 0.03));
+        const cu = c0[0] * ux + c0[1] * uy, d = t - cu;
+        const m = el('text', { x: c0[0] + ux * d, y: c0[1] + uy * d, class: 'war-mark' + (o.by === '_reb' ? ' civ' : '') }, this.gWarM);
+        m.textContent = '⚔'; el('title', {}, m).textContent = o.tip;
+      }
+    }
+  }
+
   applyVB() {
     clearTimeout(this._ct);
+    if (!(this.vb.w > 0 && this.vb.h > 0)) this.vb = this._cvb ? { ...this._cvb } : { x: 0, y: 0, w: W, h: this.H }; // güvenlik
     const { x, y, w, h } = this.vb;
     this._cvb = { ...this.vb };
     this.svg.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
@@ -362,6 +445,9 @@ export class GameMap {
     // tarama desenleri ekranda sabit kalınlıkta görünsün
     const ps = Math.max(0.02, 1.6 / k);
     for (const [id, r] of [['warhatch', -45], ['annexhatch', 45]]) this.svg.querySelector('#' + id)?.setAttribute('patternTransform', `rotate(${r}) scale(${ps})`);
+    this._ps = ps;
+    for (const pt of this.svg.querySelectorAll('.occpat')) pt.setAttribute('patternTransform', `rotate(-35) scale(${ps})`);
+    this.gWarM.style.fontSize = fs(this.k < 1 ? 13 : 16);
     this.gLab1.style.fontSize = fs(11);
     this.gLab2.style.fontSize = fs(9.5);
     const bw = this.bbox?.w || 100;
@@ -389,6 +475,7 @@ export class GameMap {
       let px = Math.min(L.cap, (L.w * k * 0.9) / L.n);
       let ok = px >= 8 && L.h * k >= px * 1.5;
       if (hideOwn && L.id === this.a3) ok = false;
+      if (this.state?.W?.owner[L.id] || this.state?.annexed?.some(a => a.c === L.id)) ok = false;
       if (!ok) { if (L.shown !== false) { L.t.style.display = 'none'; L.shown = false; } continue; }
       if (L.shown !== true) { L.t.style.display = ''; L.shown = true; }
       px = Math.round(px * 2) / 2;
@@ -414,7 +501,7 @@ export class GameMap {
   animateTo(target, ms = 600) {
     const from = { ...this.vb }, t0 = performance.now();
     const step = (now) => {
-      const t = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - t, 3);
+      const t = clamp((now - t0) / ms, 0, 1), e = 1 - Math.pow(1 - t, 3); // rAF zamanı t0'dan önce olabilir
       for (const k of ['x', 'y', 'w', 'h']) this.vb[k] = from[k] + (target[k] - from[k]) * e;
       if (t < 1) { this.preview(null); requestAnimationFrame(step); } else this.applyVB();
     };
@@ -486,7 +573,18 @@ export class GameMap {
     if (t.dataset?.a2) { const d = this.adm2.find(x => x.id === t.dataset.a2); label = d && `${d.name} · ${this.state?.sc.regions[d.district]?.name || ''}`; }
     else if (t.dataset?.a1) { const f = this.adm1.find(x => x.id === t.dataset.a1); label = f && (this.state?.sc.regions[f.district]?.name || f.name) + (this.sc?.districtOf === 'gb' ? ` · ${f.name}` : ''); }
     else if (t.dataset?.c) { const c = this.world.countries.find(c => c.id === t.dataset.c); if (c) label = c.name, flag = c.iso2; }
-    this.onHover?.(label ? { label: (flagSrc(flag) ? `<img class="tt-flag" src="${flagSrc(flag)}" alt="">` : '') + esc(label), x: e.clientX, y: e.clientY } : null);
+    let extra = '';
+    if (t.dataset?.c && this.state?.W) {
+      const id = t.dataset.c, S = this.state, W = S.W, nm = (x) => S.countryInfo[x]?.name || x;
+      const own = W.owner[id];
+      const lines = [];
+      if (own) lines.push(`${nm(own)} tarafından ilhak edildi`);
+      for (const w of W.wars) if (w.b === id || w.a === id) lines.push(w.kind === 'civil' ? `İç savaş: ${w.rebels} (%${Math.round(w.occ)})` : `${nm(w.a)}–${nm(w.b)} savaşı · işgal %${Math.round(w.occ)}`);
+      for (const f of W.frozen) if (f.of === id && !own) lines.push(`%${Math.round(f.occ)} ${nm(f.by)} kontrolünde`);
+      if (W.c[id]?.puppetOf) lines.push(`${nm(W.c[id].puppetOf)} güdümünde`);
+      if (lines.length) extra = `<div class="tt-sub">${lines.map(esc).join('<br>')}</div>`;
+    }
+    this.onHover?.(label ? { label: (flagSrc(flag) ? `<img class="tt-flag" src="${flagSrc(flag)}" alt="">` : '') + esc(label) + extra, x: e.clientX, y: e.clientY } : null);
   }
 }
 

@@ -28,19 +28,25 @@ Gerçek partiler ve liderlerle oynanan, yapay zekâ destekli bir siyaset oyunu. 
   - Zorluk seviyesi parti seçiminde belirlenir: Kolay, Gerçekçi, Zor.
 - **Birbirine bağlı gündem:** Olaylar süreçlere dönüşür. Bir kur şoku hayat pahalılığını, o da grev dalgasını tetikleyebilir. Her sürecin bir ısısı vardır; ısınınca tırmanır, kendiliğinden ya da kararlarınızla söner. Hükümetteyken kritik anlarda ikilemlerle karşılaşırsınız.
 - **Parti içi siyaset:** Parti birliği, inandırıcılık, piyasa güveni ve il il teşkilat gücü takip edilir. Seçim yenilgisi ve dağınıklık olağanüstü kurultaya kadar gidebilir; kaybederseniz oyun biter.
+- **Yaşayan dünya:** Diğer ülkelerin her birinin rejimi, iç istikrarı, ekonomisi, ordusu, ittifakı ve komşularıyla gerginliği vardır. Dünya her ay **dört hafta** boyunca işler. Krizler tırmanır (sınıra yığınak → ültimatom → savaş ya da geri adım), savaşlar çıkar ve ateşkesle, ilhakla ya da vesayet yönetimiyle biter. Darbeler, protestolar, seçimler, doğal afetler, zirveler, yaptırımlar, petrol fiyatı ve Fed faizi de işler. Oyun, Aralık 2026 itibarıyla süren çatışmalarla başlar: Rusya–Ukrayna, Sudan, Myanmar, Sahel, Doğu Kongo, Somali, Yemen ve Haiti.
+- **Yapay zekâ hükümetleri:** Yapay zekâ açıksa kilit ülkelerin hamlelerini her ay yapay zekâ hükümetleri önerir. Oyun motoru her hamleyi gerçekçilik denetiminden geçirir: her istenen savaş çıkmaz. Nükleer caydırıcılık, NATO'nun kolektif savunması ve güç dengesi hesaba katılır. Yapay zekâ kapalıysa ülkeler basit bir çıkar hesabıyla davranır.
+- **Dünya Haftası gazetesi:** Her ay sonunda o ayın dört haftalık dünya gazetesi çıkar: manşet, haberler, cepheler, piyasalar ve köşe yazısı. Eski sayılar Gazete panelinde arşivlenir.
+- **Harita değişiklikleri:** İlhak edilen ülkeler ilhak edenin rengine boyanır. İşgal edilen topraklar, işgalcinin geldiği yönde ve işgal oranında taranır. Cephe hatları ⚔ işaretiyle gösterilir. Haritada **Çatışmalar** görünümü de vardır. Başka ülkelerin savaşlarına askerî yardım gönderebilir ya da arabuluculuk yapabilirsiniz.
+- **Ordu:** Kara, hava ve deniz kuvvetleri; teknoloji, hazırlık, moral ve hükümete sadakat. Kısmi ya da genel seferberlik ilan edebilirsiniz. ABD, Fransa, Almanya, Kore, Türkiye, Rusya, Çin gibi tedarikçilerden ya da yerli programlarla silah alabilirsiniz. Bunun için ilişki koşulları vardır; yaptırım ve blok siyaseti de devreye girer. Sadakat düşerse orduda huzursuzluk başlar.
 - **Dış politika ve savaş:** Sınırda tatbikat, ültimatom ve Meclis'ten savaş tezkeresi. Cephe hattı, işgal, kayıplar, savaş yorgunluğu, yaptırımlar ve NATO/KGAÖ ittifak devreye girmesi. Barış şartları: beyaz barış, tazminat, vesayet ya da ilhak. İlhak edilen topraklarda direniş başlayabilir.
 
 ## Yapay zekâ (isteğe bağlı)
 
 Oyun yapay zekâ olmadan da çalışır (çevrimdışı motor). Daha canlı bir deneyim için oyundaki ⚙ **Ayarlar** bölümüne kendi **DeepSeek** API anahtarınızı girin. Anahtarı platform.deepseek.com adresindeki API Keys bölümünden alabilirsiniz.
 
-Ayarlardan modeli (DeepSeek V4 Pro veya DeepSeek Flash) ve düşünme düzeyini seçebilirsiniz. Tarayıcı DeepSeek'e doğrudan bağlanamazsa (CORS), "API adresi" alanına OpenAI uyumlu kendi proxy adresinizi yazabilirsiniz.
+Varsayılan model **DeepSeek V4.1 Flash (1214)**'tür. DeepSeek API'sinde adı `deepseek-flash`'tır; DeepSeek bu adı 1214 sürümüne yönlendiriyor. OpenRouter kullanıyorsanız API adresini OpenRouter yapıp `deepseek/deepseek-v4.1-flash-1214` modelini seçin. Ayarlardan düşünme düzeyini de seçebilir ve diğer ülkelerin yapay zekâyla yönetilmesini açıp kapatabilirsiniz. Tarayıcı DeepSeek'e doğrudan bağlanamazsa (CORS), "API adresi" alanına OpenAI uyumlu kendi proxy adresinizi yazabilirsiniz.
 
 Yapay zekâ açıkken şunları yapar:
 - eylemlerinizi serbest metinle yorumlar
 - diğer partilerin liderlerini ve dünya liderlerini canlandırır
 - kanun tekliflerinizi değerlendirir
 - yeni ülke senaryoları üretir
+- diğer ülkelerin hükümetlerini yönetir (her ay ek bir istek; hamleleri oyun motoru denetler)
 
 Yapay zekâ oyunun kurallarını aşamaz: eylemin yetki ve zorluğunu yorumlar, ama sonucu zar belirler.
 

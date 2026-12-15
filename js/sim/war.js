@@ -1,31 +1,18 @@
 // Askeri katman: güç dengesi, gözdağı, ültimatom, savaş (meclis tezkeresi), cephe, işgal, barış, ilhak.
-import { clamp, round, gauss, sum } from '../util.js';
+import { ek, clamp, round, gauss, sum } from '../util.js';
 import { addNews, isGovHead, voteBill, playerParty, applyPollDelta, govHeadName } from './engine.js';
 import { HOOKS, D, spawnThread, tagSat, sat, appr, stab } from './realism.js';
 
-// Yaklaşık göreli askerî güç (0–100). Listede olmayanlar GSYH'den türetilir.
-export const MIL = {
-  USA: 100, CHN: 86, RUS: 78, IND: 62, FRA: 48, GBR: 46, KOR: 45, TUR: 45, JPN: 42, ISR: 42, PAK: 40, DEU: 38, ITA: 36, IRN: 36, EGY: 32, UKR: 34, BRA: 32,
-  IDN: 30, SAU: 30, POL: 32, AUS: 30, PRK: 30, ESP: 28, VNM: 26, TWN: 28, CAN: 24, GRC: 22, THA: 22, DZA: 22, MEX: 20, SWE: 22, NLD: 20, ARE: 20, SYR: 9,
-  IRQ: 14, AZE: 16, ARM: 10, GEO: 7, BGR: 10, ROU: 16, HUN: 11, SRB: 11, MAR: 16, NGA: 15, ETH: 14, COL: 16, ARG: 14, CHL: 14, PER: 12, VEN: 11, PHL: 14,
-  MMR: 14, BGD: 14, KAZ: 12, BLR: 11, FIN: 18, NOR: 18, DNK: 14, BEL: 13, AUT: 11, CHE: 15, PRT: 13, CZE: 14, CUB: 8, AFG: 8, LBY: 7, YEM: 6, JOR: 9, LBN: 5,
-};
+import { MIL, BLOCS, blocOf, basePower } from './world.js';
+import './army.js';
+export { MIL, BLOCS, blocOf, basePower };
 const name = (s, c) => s.countryInfo[c]?.name || c;
-// İttifak blokları: üyelerden birine saldırı, blok büyüklerini harekete geçirir
-export const BLOCS = {
-  NATO: ['USA', 'GBR', 'FRA', 'DEU', 'ITA', 'CAN', 'TUR', 'POL', 'ESP', 'NLD', 'BEL', 'NOR', 'DNK', 'PRT', 'GRC', 'ROU', 'BGR', 'HUN', 'CZE', 'SVK', 'SVN', 'HRV', 'ALB', 'MNE', 'MKD', 'EST', 'LVA', 'LTU', 'LUX', 'ISL', 'FIN', 'SWE'],
-  CSTO: ['RUS', 'BLR', 'ARM', 'KAZ', 'KGZ', 'TJK'],
-};
-export const blocOf = (c) => Object.keys(BLOCS).find(b => BLOCS[b].includes(c)) || null;
-export function basePower(s, c) {
-  if (MIL[c]) return MIL[c];
-  const g = s.countryInfo[c]?.gdp || 1000;
-  return clamp(4 + 8 * Math.log10(Math.max(1, g / 1000)), 3, 34);
-}
 export function ourPower(s) {
+  if (HOOKS.armyPower) return HOOKS.armyPower(s);
   const base = MIL[s.sc.id] ?? basePower(s, s.sc.id);
   return base * (0.7 + (s.policy.defense ?? 50) / 170) * (0.85 + (s.military?.morale ?? 60) / 400) * (s.econ.growth < -2 ? 0.92 : 1);
 }
+HOOKS.ourPower = ourPower;
 const isNb = (s, c) => (s.countryInfo[s.sc.id]?.nb || []).includes(c) || (s.countryInfo[c]?.nb || []).includes(s.sc.id) || s.annexed.some(a => (s.countryInfo[a.c]?.nb || []).includes(c));
 const reach = (s) => ({ USA: 0.85, RUS: 0.6, CHN: 0.6, GBR: 0.65, FRA: 0.65 })[s.sc.id] ?? 0.42;
 export function balance(s, c) {
@@ -73,7 +60,7 @@ export function ultimatum(s, c, rng = Math.random) {
 // ───────────── Savaş ilanı (meclis tezkeresi) ─────────────
 export function warBill(s, c) {
   const cb = casusBelli(s, c);
-  return { id: 'war-' + c + '-' + s.t, title: `${name(s, c)}'e yönelik askerî harekât tezkeresi`, econ: 0, social: 0.55, popularity: cb ? 3 : -5, sponsor: s.playerId, special: 'war', t: s.t };
+  return { id: 'war-' + c + '-' + s.t, title: `${ek(name(s, c), 'e')} yönelik askerî harekât tezkeresi`, econ: 0, social: 0.55, popularity: cb ? 3 : -5, sponsor: s.playerId, special: 'war', t: s.t };
 }
 export function declareWar(s, c) {
   if (!isGovHead(s)) return { ok: false, msg: 'Savaş kararı hükümet başkanının teklifi ve meclis onayıyla alınır.' };
@@ -87,7 +74,7 @@ export function declareWar(s, c) {
   s.pc -= res.passed ? 25 : 10;
   if (!res.passed) {
     s.cred = clamp(s.cred - 4, 0, 100);
-    addNews(s, { title: `Meclis savaş tezkeresini reddetti`, body: `${res.yes} evet, ${res.no} hayır. ${name(s, c)}'e yönelik harekât onaylanmadı.`, tag: 'siyaset' });
+    addNews(s, { title: `Meclis savaş tezkeresini reddetti`, body: `${res.yes} evet, ${res.no} hayır. ${ek(name(s, c), 'e')} yönelik harekât onaylanmadı.`, tag: 'siyaset' });
     return { ok: false, vote: res, msg: `Meclis tezkereyi reddetti (${res.yes}–${res.no}).` };
   }
   startWar(s, c, 'us', cb);
@@ -116,7 +103,7 @@ export function startWar(s, c, aggressor, cb = true) {
     appr(s, 6); tagSat(s, 'nationalist', 8); stab(s, -4);
   }
   spawnThread(s, { kind: 'savas', country: c, heat: 75, cause: { type: aggressor === 'us' ? 'action' : 'event', label: aggressor === 'us' ? 'Meclis tezkeresi' : `${name(s, c)} saldırısı` } });
-  addNews(s, { title: aggressor === 'us' ? `${name(s, c)}'e karşı askerî harekât başladı` : `${name(s, c)} ülkemize saldırdı`, body: aggressor === 'us' ? 'Silahlı kuvvetler sınırı geçti. Dünya başkentlerinden itidal çağrıları geliyor.' : 'Sınır bölgelerine yönelik saldırı başladı; seferberlik ilan edildi.' + (allies.length ? ` Müttefikler (${allies.map(a => name(s, a)).join(', ')}) yardıma geliyor.` : ''), tag: 'dünya', country: c });
+  addNews(s, { title: aggressor === 'us' ? `${ek(name(s, c), 'e')} karşı askerî harekât başladı` : `${name(s, c)} ülkemize saldırdı`, body: aggressor === 'us' ? 'Silahlı kuvvetler sınırı geçti. Dünya başkentlerinden itidal çağrıları geliyor.' : 'Sınır bölgelerine yönelik saldırı başladı; seferberlik ilan edildi.' + (allies.length ? ` Müttefikler (${allies.map(a => name(s, a)).join(', ')}) yardıma geliyor.` : ''), tag: 'dünya', country: c });
   if (enemyAllies.length) addNews(s, { title: `${enemyAllies.map(a => name(s, a)).join(', ')} savaşa ${name(s, c)} tarafında katıldı`, body: bloc && bloc !== ourBloc ? `${bloc} kolektif savunma maddesini işletti.` : '', tag: 'dünya', country: enemyAllies[0] });
   return w;
 }
@@ -176,16 +163,16 @@ function endWar(s, w, terms) {
     for (const x of Object.keys(s.relations).filter(x => (s.countryInfo[x]?.gdp || 0) > 900000 && s.relations[x] < 30).slice(0, 4)) {
       if (Math.random() < 0.5 && !s.treaties.some(t => t.c === x && t.type === 'sanction')) { s.treaties.push({ c: x, type: 'sanction', t: s.t, by: 'them' }); addNews(s, { title: `${name(s, x)} ilhak nedeniyle yaptırım uyguladı`, body: '', tag: 'dünya', country: x }); }
     }
-    spawnThread(s, { kind: 'isyan', country: c, heat: 70, cause: { type: 'event', label: `${n}'in ilhakı` } });
+    spawnThread(s, { kind: 'isyan', country: c, heat: 70, cause: { type: 'event', label: `${ek(n, 'in')} ilhakı` } });
     addNews(s, { title: `${n} ilhak edildi`, body: 'Uluslararası toplum ilhakı tanımıyor; işgal altındaki bölgelerde direniş çağrıları yapılıyor.', tag: 'dünya', country: c });
   } else if (terms === 'puppet') {
     s.puppets.push({ c, t: s.t });
     s.relations[c] = 55;
     s.treaties.push({ c, type: 'defense', t: s.t }, { c, type: 'trade', t: s.t });
     for (const x of Object.keys(s.relations)) if (x !== c) s.relations[x] = clamp(s.relations[x] - 5, -100, 100);
-    spawnThread(s, { kind: 'isyan', country: c, heat: 40, cause: { type: 'event', label: `${n}'de kurulan vesayet yönetimi` } });
+    spawnThread(s, { kind: 'isyan', country: c, heat: 40, cause: { type: 'event', label: `${ek(n, 'de')} kurulan vesayet yönetimi` } });
     tagSat(s, 'nationalist', 5); appr(s, 3);
-    addNews(s, { title: `${n}'de yeni yönetim: savaş sona erdi`, body: 'Ülkemizle yakın işbirliği içinde olacak yeni bir hükümet kuruldu.', tag: 'dünya', country: c });
+    addNews(s, { title: `${ek(n, 'de')} yeni yönetim: savaş sona erdi`, body: 'Ülkemizle yakın işbirliği içinde olacak yeni bir hükümet kuruldu.', tag: 'dünya', country: c });
   } else if (terms === 'reparations') {
     s.deficitShock = (s.deficitShock || 0) + 0.8; appr(s, 3); tagSat(s, 'nationalist', 4);
     s.relations[c] = -60;

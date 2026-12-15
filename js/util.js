@@ -92,3 +92,22 @@ export function extractJSON(text) {
 export function debounce(fn, ms) {
   let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
 }
+
+// Türkçe ek: özel isimlere kesme işaretiyle hâl eki ekler. k: 'de' (bulunma), 'den' (ayrılma), 'e' (yönelme), 'i' (belirtme), 'in' (tamlayan)
+const VOW = 'aıoueiöüAIOUEİÖÜ', HARD = 'fstkçşhpFSTKÇŞHP';
+export function ek(name, k) {
+  if (!name) return '';
+  const w = String(name).trim(), last = w.split(/\s+/).pop().replace(/[^A-Za-zÇĞİÖŞÜçğıöşüâîûÂÎÛ]/g, '');
+  const lc = last.toLocaleLowerCase('tr');
+  let v = 'e'; for (let i = lc.length - 1; i >= 0; i--) if ('aıouâûeiöüî'.includes(lc[i])) { v = lc[i]; break; }
+  const back = 'aıouâû'.includes(v), round_ = 'ouöü'.includes(v);
+  const endV = VOW.includes(lc.slice(-1)), hard = HARD.includes(lc.slice(-1));
+  const a2 = back ? 'a' : 'e', i4 = back ? (round_ ? 'u' : 'ı') : (round_ ? 'ü' : 'i');
+  // tamlama ile biten adlar (Amerika Birleşik Devletleri, Dominik Cumhuriyeti…) zamir n'si alır
+  if (w.includes(' ') && /(cumhuriyeti|devletleri|adaları|adası|emirlikleri|krallığı|sahili|toprakları|federasyonu|birliği)$/.test(lc)) {
+    const v2 = back ? 'a' : 'e';
+    return `${w}'${{ de: 'nd' + v2, den: 'nd' + v2 + 'n', e: 'n' + v2, i: 'n' + i4, in: 'n' + i4 + 'n' }[k] || ''}`;
+  }
+  const suf = { de: (hard ? 't' : 'd') + a2, den: (hard ? 't' : 'd') + a2 + 'n', e: (endV ? 'y' : '') + a2, i: (endV ? 'y' : '') + i4, in: (endV ? 'n' : '') + i4 + 'n' }[k] || '';
+  return `${w}'${suf}`;
+}

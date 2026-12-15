@@ -941,7 +941,7 @@ export function diploAction(state, countryId, actionId, rng = Math.random) {
   return { ok: true, accepted: true, msg: `${A.name}: başarılı.` };
 }
 
-export function foreignLeader(state, countryId) { return LEADERS[countryId] || null; }
+export function foreignLeader(state, countryId) { return state.W?.c[countryId]?.leader || LEADERS[countryId] || null; }
 export function foreignNote(countryId) { return POWER_NOTES[countryId] || ''; }
 
 // ───────────────────────── İstatistik yardımcıları ─────────────────────────
