@@ -89,7 +89,9 @@ export class GameMap {
   constructor(container, { onSelect, onHover } = {}) {
     this.c = container; this.onSelect = onSelect; this.onHover = onHover;
     this.mode = 'party'; this.sub = 'retired'; this.worldMode = 'political';
-    this.svg = el('svg', { class: 'map-svg', preserveAspectRatio: 'xMidYMid meet' }, container);
+    // GPU katmanı: hareket sırasında yalnızca bu katman dönüştürülür, SVG yeniden çizilmez
+    this.layer = document.createElement('div'); this.layer.className = 'map-layer'; container.appendChild(this.layer);
+    this.svg = el('svg', { class: 'map-svg', preserveAspectRatio: 'xMidYMid meet' }, this.layer);
     const defs = el('defs', {}, this.svg);
     defs.innerHTML = `
       <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="4" fill="#e3d6b6"/><line x1="0" y1="0" x2="0" y2="4" stroke="#9c8b68" stroke-width="1"/></pattern>
@@ -357,7 +359,7 @@ export class GameMap {
     const off1x = (rect.width - this.vb.w * k1) / 2, off1y = (rect.height - this.vb.h * k1) / 2;
     const sc = k1 / k0;
     const tx = off1x - sc * off0x + (c.x - this.vb.x) * k1, ty = off1y - sc * off0y + (c.y - this.vb.y) * k1;
-    this.svg.style.transform = `translate(${tx}px, ${ty}px) scale(${sc})`;
+    this.layer.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${sc})`;
     this.svg.classList.add('moving');
     clearTimeout(this._ct);
     if (commitIn != null) this._ct = setTimeout(() => this.applyVB(), commitIn);
@@ -435,8 +437,9 @@ export class GameMap {
     const { x, y, w, h } = this.vb;
     this._cvb = { ...this.vb };
     this.svg.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
-    this.svg.style.transform = '';
+    this.layer.style.transform = '';
     this.svg.classList.remove('moving');
+    this.svg.style.setProperty('--u', (1 / (Math.min(this.rect().width / w, this.rect().height / h) || 1)).toFixed(5));
     const rect = this.rect();
     const k = Math.min(rect.width / w, rect.height / h) || 1;
     this.k = k;
@@ -507,7 +510,7 @@ export class GameMap {
     };
     requestAnimationFrame(step);
   }
-  zoomAt(factor, cx, cy, commitIn = 180) {
+  zoomAt(factor, cx, cy, commitIn = 280) {
     const rect = this.rect();
     const { x, y, w, h } = this.vb;
     const k = Math.min(rect.width / w, rect.height / h);

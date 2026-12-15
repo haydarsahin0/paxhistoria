@@ -185,12 +185,38 @@ export function runMonth(s, rng, rep) {
     if (w === 1) stepCalendar(s, rng);
     stepEconomy(s, rng, w);
     if (ITEMS.length < 5) fillers(s, rng, 5 - ITEMS.length);
-    const items = ITEMS.sort((a, b) => b.imp - a.imp).slice(0, 9);
+    const items = storyLink(W, ITEMS).sort((a, b) => b.imp - a.imp).slice(0, 9);
+    storyUpdate(W, items);
     W.gaz.unshift({ wk: W.wk, items, ai: aiRun, col: w === 0 ? column : null, oil: round(W.oil, 1), fed: W.fed, wars: W.wars.filter(x => x.kind === 'inter' || x.intensity >= 0.5).map(x => ({ a: x.a, b: x.b, rebels: x.rebels, front: Math.round(x.front), occ: Math.round(x.occ), kind: x.kind })) });
     ITEMS = null;
   }
   W.gaz = W.gaz.slice(0, 26);
   monthEffectsOnPlayer(s, rng, rep);
+}
+// Haber sürekliliği: aynı ülke(ler) ve konudaki haberler bir "dosya" oluşturur; gazete önceki gelişmeyi hatırlatır,
+// birebir tekrar eden başlıkların önemi düşürülür.
+const storyKey = (it) => it.c ? it.tag + ':' + [it.c, it.c2].filter(Boolean).sort().join('-') : null;
+function storyLink(W, arr) {
+  W.stories = W.stories || {};
+  for (const it of arr) {
+    const k = storyKey(it); if (!k) continue;
+    const st = W.stories[k];
+    if (st && st.wk < W.wk && W.wk - st.wk <= 8) {
+      it.prev = st.h !== it.h ? st.h : null; it.prevWk = st.wk; it.n = st.n + 1;
+      if (st.h === it.h) it.imp -= 3;
+      else if (st.n >= 2) it.imp += 1; // gelişen hikâye
+    }
+  }
+  return arr;
+}
+function storyUpdate(W, items) {
+  for (const it of items) {
+    const k = storyKey(it); if (!k) continue;
+    const st = W.stories[k];
+    const live = st && W.wk - st.wk <= 8;
+    W.stories[k] = { h: it.h, wk: W.wk, n: live ? st.n + (st.wk < W.wk ? 1 : 0) : 1, first: live ? st.first : W.wk };
+  }
+  for (const k in W.stories) if (W.wk - W.stories[k].wk > 12) delete W.stories[k];
 }
 HOOKS.worldMonth = runMonth;
 HOOKS.ensureWorld = ensureWorld;
