@@ -1,0 +1,356 @@
+// Claude entegrasyonu (tarayıcıdan doğrudan, kullanıcının kendi API anahtarıyla) + çevrimdışı yedekler.
+import { extractJSON, fmtDate, round, clamp } from './util.js';
+import { OCCUPATIONS, POLICIES, BILL_TEMPLATES } from './data/common.js';
+import { playerParty, partyById, isGovHead, inGov, govHeadName, monthsToElection, foreignLeader } from './sim/engine.js';
+
+const SDK_URL = 'https://esm.sh/@anthropic-ai/sdk@1.21.0';
+const KEY = 'kursu-ai-settings';
+export const MODELS = [
+  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5 (önerilen)' },
+  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5 (daha ekonomik)' },
+  { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5 (en hızlı/ucuz)' },
+];
+
+export function getSettings() {
+  try { return { model: 'claude-opus-5-5', effort: 'medium', enabled: true, apiKey: '', ...JSON.parse(localStorage.getItem(KEY) || '{}') }; }
+  catch { return { model: 'claude-opus-5-5', effort: 'medium', enabled: true, apiKey: '' }; }
+}
+export function saveSettings(s) { localStorage.setItem(KEY, JSON.stringify(s)); }
+export function aiEnabled() { const s = getSettings(); return !!(window.__KURSU_MOCK || (s.enabled && s.apiKey)); }
+
+let clientPromise = null, clientKey = null;
+async function getClient(apiKey) {
+  if (!clientPromise || clientKey !== apiKey) {
+    clientKey = apiKey;
+    clientPromise = import(SDK_URL).then(m => new m.default({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 2 }));
+  }
+  return clientPromise;
+}
+
+// Tek bir JSON yanıtı iste
+export async function callJSON({ system, user, schema, maxTokens = 16000, purpose = 'turn' }) {
+  if (window.__KURSU_MOCK) return window.__KURSU_MOCK(purpose, { system, user, schema });
+  const s = getSettings();
+  const client = await getClient(s.apiKey);
+  const base = {
+    model: s.model, max_tokens: maxTokens, system,
+    messages: [{ role: 'user', content: user }],
+    output_config: { effort: s.effort || 'medium', format: { type: 'json_schema', schema } },
+  };
+  const withFallback = s.model === 'claude-haiku-5-5' ? base : { ...base, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
+  let msg;
+  try {
+    msg = await client.beta.messages.stream(withFallback).finalMessage();
+  } catch (e) {
+    if (e?.status === 400) {
+      // Yapılandırılmış çıktı veya fallback desteklenmiyorsa sade isteğe dön
+      const plain = { ...base, output_config: { effort: s.effort || 'medium' } };
+      plain.system = system + '\n\nYanıtını YALNIZCA geçerli JSON olarak ver. Şema:\n' + JSON.stringify(schema);
+      msg = await client.beta.messages.stream(plain).finalMessage();
+    } else throw e;
+  }
+  if (msg.stop_reason === 'refusal') throw new Error('Model bu isteği yanıtlamayı reddetti. Eylemi farklı ifade etmeyi deneyin.');
+  const text = msg.content.filter(b => b.type === 'text').map(b => b.text).join('');
+  const json = extractJSON(text);
+  if (!json) throw new Error('Yapay zekâ yanıtı çözümlenemedi.');
+  return json;
+}
+
+// ───────────────────────── Bağlam özeti ─────────────────────────
+const ROLE_RULES = `Gerçek kişileri canlandırırken: kamuya açık tutumlarına uygun, saygılı ve makul davran. Gerçek kişiler hakkında suç, skandal veya karalayıcı olay UYDURMA; skandal gerekiyorsa isimsiz/kurgusal yetkililer kullan. Bu bir simülasyon oyunudur ve olaylar kurgusaldır.`;
+
+export function summarizeState(state) {
+  const sc = state.sc, me = playerParty(state);
+  const role = isGovHead(state) ? `iktidar (hükümet başkanı)` : inGov(state) ? 'koalisyon ortağı' : 'muhalefet';
+  const parties = state.parties.map(p => `- ${p.id} | ${p.short} (${p.name}) | lider: ${p.leader} | anket %${round(p.poll, 1)} | sandalye ${p.seats}${sc.system.type === 'us' ? ' / senato ' + p.senate : ''} | ekonomi ${p.econ} sosyal ${p.social}${p.id === state.playerId ? ' | OYUNCU' : ''} | oyuncuyla ilişki ${state.partyRel[p.id] ?? '-'}`).join('\n');
+  const occ = OCCUPATIONS.map(o => `${o.id}(${o.name}) %${round(sc.national.occ[o.id], 1)} memnuniyet ${round(state.sat.occ[o.id])}`).join('; ');
+  const rel = sc.religions.map(r => `${r.id}(${r.name}) %${round(sc.national.rel[r.id], 1)} memnuniyet ${round(state.sat.rel[r.id])}`).join('; ');
+  const eth = sc.ethnics.map(r => `${r.id}(${r.name}) %${round(sc.national.eth[r.id], 1)} memnuniyet ${round(state.sat.eth[r.id])}`).join('; ');
+  const rels = Object.entries(state.relations).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 18).map(([c, v]) => `${c}(${state.countryInfo[c]?.name || c}) ${round(v)}`).join(', ');
+  const pol = POLICIES.map(p => `${p.key}=${round(state.policy[p.key])}`).join(', ');
+  const news = state.news.slice(0, 10).map(n => `• [${fmtDate(n.t)}] ${n.title}`).join('\n');
+  const actions = state.actionLog.slice(-6).map(a => `• [${fmtDate(a.t)}] ${a.text}`).join('\n');
+  return `Tarih: ${fmtDate(state.t)}. Ülke: ${sc.name} (${sc.id}). Sistem: ${sc.system.type}, yasama: ${sc.system.legislature} (${sc.system.seats} sandalye, çoğunluk ${sc.system.seatsMajority}, baraj %${state.threshold}).
+Hükümet: ${govHeadName(state)} (${sc.system.headTitle}), partiler: ${state.gov.parties.join(', ')}. İttifaklar: ${state.alliances.map(a => a.name + '=' + a.members.join('+')).join('; ') || 'yok'}.
+Sonraki seçim: ${fmtDate(state.nextElection)} (${monthsToElection(state)} ay).
+OYUNCU partisi: ${me.name} (${me.id}), lider ${me.leader}, rol: ${role}. Siyasi sermaye ${round(state.pc)}, parti kasası ${round(state.funds)}.
+Partiler:\n${parties}
+Ekonomi: büyüme %${round(state.econ.growth, 1)}, enflasyon %${round(state.econ.inflation, 1)}, işsizlik %${round(state.econ.unemployment, 1)}, faiz %${round(state.econ.interest, 1)}, bütçe dengesi %${round(state.econ.deficit, 1)}, borç/GSYH %${round(state.econ.debt)}.
+Hükümete onay %${round(state.approval)}, istikrar ${round(state.stability)}/100.
+Meslek grupları: ${occ}
+Dinler: ${rel}
+Etnik gruplar: ${eth}
+Politikalar (0-100): ${pol}
+Dış ilişkiler (−100..100): ${rels}
+Son haberler:\n${news || '-'}
+Oyuncunun son eylemleri:\n${actions || '-'}`;
+}
+
+// ───────────────────────── Şemalar ─────────────────────────
+const S = (props, req = Object.keys(props)) => ({ type: 'object', properties: props, required: req, additionalProperties: false });
+const str = { type: 'string' }, num = { type: 'number' }, bool = { type: 'boolean' };
+const arr = (items) => ({ type: 'array', items });
+
+const TURN_SCHEMA = S({
+  summary: str,
+  actionResults: arr(S({ action: str, outcome: str, pollDelta: num, fundsDelta: num })),
+  news: arr(S({ title: str, body: str, tag: { type: 'string', enum: ['siyaset', 'ekonomi', 'toplum', 'dünya', 'kampanya'] }, party: str, country: str })),
+  pollChanges: arr(S({ party: str, delta: num, reason: str })),
+  economy: S({ growth: num, inflation: num, unemployment: num }),
+  approvalDelta: num, stabilityDelta: num,
+  relationChanges: arr(S({ party: str, delta: num })),
+  countryRelations: arr(S({ country: str, delta: num })),
+  groupMood: arr(S({ group: str, delta: num })),
+  dilemma: S({ present: bool, title: str, description: str, options: arr(S({ label: str, effects: S({ approval: num, stability: num, inflation: num, growth: num, pollDelta: num, pc: num }) })) }),
+});
+
+export async function aiTurn(state, actions) {
+  const me = playerParty(state);
+  const system = `Sen "Kürsü" adlı siyaset simülasyonunun oyun yöneticisisin (game master). Oyuncu ${state.sc.name}'de ${me.name} partisini yönetiyor. Her tur 1 aydır.
+Görevin: oyuncunun bu ayki eylemlerini gerçekçi biçimde sonuçlandırmak, diğer partilerin (yapay zekâ kontrolündeki) hamlelerini ve ülke/dünya gündemini üretmek. Türkçe yaz, haber ajansı üslubu kullan.
+Kurallar:
+- Etkiler küçük ve gerçekçi olmalı: tek ay için parti anket değişimleri genelde −1.5..+1.5 puan; ekonomik değişiklikler (büyüme/enflasyon/işsizlik puan farkı) genelde −0.5..+0.5.
+- Oyuncunun eylemi gerçekçi değilse veya kaynakları yetmiyorsa kısmen başarısız olabilir; ama eğlenceli ve tepkili bir dünya kur.
+- 4–7 haber üret: diğer partilerin hamleleri, toplumsal olaylar, ekonomi ve en az bir dış politika haberi (country alanına ISO3 kod yaz; yoksa boş string).
+- party alanları parti kimliği (id) olmalı; yoksa boş string.
+- groupMood'da grup kimliği olarak meslek/din/etnik grup id'lerini kullan.
+- dilemma: yalnızca oyuncu hükümetteyse ve önemli bir karar anı varsa present=true yap (her turda değil, yaklaşık 4 turda bir). Aksi halde present=false ve boş alanlar.
+- actionResults: oyuncunun her eylemi için bir sonuç; pollDelta oyuncu partisinin anket değişimi, fundsDelta parti kasası değişimi (maliyet negatif).
+${ROLE_RULES}`;
+  const user = `${summarizeState(state)}\n\nOYUNCUNUN BU AYKİ EYLEMLERİ:\n${actions.length ? actions.map((a, i) => `${i + 1}. ${a}`).join('\n') : '(eylem yok; sadece dünyayı ilerlet)'}`;
+  const j = await callJSON({ system, user, schema: TURN_SCHEMA, purpose: 'turn' });
+  // eylem sonuçlarını anket değişimlerine çevir
+  j.pollChanges = j.pollChanges || [];
+  let fundsTotal = 0;
+  for (const r of j.actionResults || []) {
+    j.pollChanges.push({ party: state.playerId, delta: clamp(+r.pollDelta || 0, -2, 2) * (monthsToElection(state) <= 3 ? 1.3 : 1), reason: r.outcome });
+    fundsTotal += clamp(+r.fundsDelta || 0, -60, 60);
+  }
+  j.fundsDelta = fundsTotal;
+  return j;
+}
+
+const CHAT_SCHEMA = S({
+  replies: arr(S({ speaker: str, text: str })),
+  relationChanges: arr(S({ party: str, delta: num })),
+  countryRelationDelta: num,
+  agreement: S({ type: { type: 'string', enum: ['none', 'alliance', 'coalition_pledge', 'bill_support', 'joint_statement', 'trade_deal', 'defense_pact', 'visa_deal'] }, accepted: bool, description: str, billId: str }),
+});
+
+export async function aiChat(state, chat, userText) {
+  const me = playerParty(state);
+  let who;
+  if (chat.kind === 'country') {
+    const name = state.countryInfo[chat.with[0]]?.name || chat.with[0];
+    const leader = foreignLeader(state, chat.with[0]);
+    who = `${name} hükümeti${leader ? ` (lider: ${leader})` : ' (güncel liderini bildiğin şekilde canlandır)'}. ${state.sc.name} ile ilişki puanı: ${round(state.relations[chat.with[0]] ?? 0)}.`;
+  } else {
+    who = chat.with.map(id => { const p = partyById(state, id); return `${p.leader} (${p.short} genel başkanı; parti id: ${p.id}; oyuncuyla ilişki ${state.partyRel[id] ?? 0})`; }).join(', ');
+  }
+  const system = `Sen bir siyaset simülasyonunda diplomatik/siyasi görüşmedeki karşı tarafı canlandırıyorsun: ${who}
+Oyuncu: ${me.leader}, ${me.name} lideri${isGovHead(state) ? ` ve ${state.sc.system.headTitle}` : ''}.
+Kendi çıkarlarını gözeterek gerçekçi pazarlık yap; her teklifi kabul etme. Kısa, karakterine uygun, Türkçe cevaplar ver (her konuşmacı 1–4 cümle).
+Bir anlaşmaya varılırsa agreement alanını doldur (accepted=true), yoksa type="none". bill_support için billId alanına ilgili kanun teklifinin id'sini yaz.
+relationChanges: parti id'leri ile görüşmenin ilişkilere etkisi (−15..+15). Ülke görüşmesinde countryRelationDelta kullan.
+${ROLE_RULES}`;
+  const history = chat.messages.slice(-16).map(m => `${m.from === 'me' ? me.leader : m.from}: ${m.text}`).join('\n');
+  const pendingBills = state.bills.filter(b => b.status === 'pending').map(b => `${b.id}: ${b.title}`).join('; ');
+  const user = `${summarizeState(state)}\n\nBekleyen kanun teklifleri: ${pendingBills || 'yok'}\n\nGÖRÜŞME GEÇMİŞİ:\n${history}\n${me.leader}: ${userText}`;
+  return callJSON({ system, user, schema: CHAT_SCHEMA, purpose: 'chat', maxTokens: 8000 });
+}
+
+const BILL_SCHEMA = S({
+  title: str, summary: str, econ: num, social: num, popularity: num,
+  policy: arr(S({ key: { type: 'string', enum: POLICIES.map(p => p.key) }, delta: num })),
+  effects: S({ approval: num, stability: num, inflation: num, growth: num }),
+  stances: arr(S({ party: str, vote: { type: 'string', enum: ['yes', 'no', 'abst'] }, reason: str })),
+});
+
+export async function aiBill(state, text) {
+  const system = `Bir siyaset simülasyonunda oyuncunun yazdığı kanun teklifini değerlendiriyorsun. Teklifi resmi bir başlık ve özetle yeniden ifade et.
+econ: −1 (sol/devletçi) .. +1 (sağ/piyasacı); social: −1 (özgürlükçü/ilerici) .. +1 (muhafazakâr/milliyetçi); popularity: halk desteği −10..+10.
+policy: teklifin politika eksenlerinde yarattığı değişiklikler (−25..+25). effects: tek seferlik etkiler (küçük).
+stances: her partinin (id ile) muhtemel oyu ve kısa gerekçesi; partilerin gerçek ideolojisine ve oyuncuyla ilişkisine göre.
+${ROLE_RULES}`;
+  const user = `${summarizeState(state)}\n\nTEKLİF METNİ:\n${text}`;
+  const j = await callJSON({ system, user, schema: BILL_SCHEMA, purpose: 'bill', maxTokens: 8000 });
+  return {
+    title: j.title, desc: j.summary, econ: clamp(+j.econ || 0, -1, 1), social: clamp(+j.social || 0, -1, 1), popularity: clamp(+j.popularity || 0, -10, 10),
+    policy: Object.fromEntries((j.policy || []).map(p => [p.key, clamp(+p.delta || 0, -25, 25)])),
+    effects: { approval: clamp(+j.effects?.approval || 0, -4, 4), stability: clamp(+j.effects?.stability || 0, -5, 5), inflation: clamp(+j.effects?.inflation || 0, -2, 2), growth: clamp(+j.effects?.growth || 0, -1, 1) },
+    stances: (j.stances || []).filter(s => partyById(state, s.party)),
+  };
+}
+
+const IDEAS_SCHEMA = S({ ideas: arr(S({ title: str, action: str })) });
+export async function aiIdeas(state) {
+  const system = `Siyaset simülasyonunda oyuncuya bu ay yapabileceği 5 yaratıcı ve stratejik eylem öner. Kısa ve uygulanabilir olsun; Türkçe. ${ROLE_RULES}`;
+  const j = await callJSON({ system, user: summarizeState(state), schema: IDEAS_SCHEMA, purpose: 'ideas', maxTokens: 4000 });
+  return j.ideas || [];
+}
+
+export function offlineIdeas(state) {
+  const me = playerParty(state);
+  const low = Object.entries(state.sat.occ).sort((a, b) => a[1] - b[1])[0][0];
+  const occName = OCCUPATIONS.find(o => o.id === low).name;
+  const weakRegion = Object.values(state.sc.regions).sort((a, b) => b.pop - a.pop)[Math.floor(Math.random() * 5)].name;
+  const ideas = [
+    { title: `${weakRegion} mitingi`, action: `${weakRegion}'da büyük bir miting düzenle ve yerel sorunlara çözüm vaat et.` },
+    { title: `${occName} paketi`, action: `${occName} grubuna yönelik kapsamlı bir program açıkla.` },
+    { title: 'Medya kampanyası', action: 'Sosyal medya ve televizyonda yoğun bir reklam kampanyası başlat.' },
+    { title: 'Bağış kampanyası', action: 'Parti için bağış toplama gecesi düzenle.' },
+    { title: 'Teşkilat seferberliği', action: 'İl ve ilçe teşkilatlarında kongre yaparak kadroları yenile.' },
+  ];
+  if (isGovHead(state)) ideas.push({ title: 'Ekonomi paketi', action: 'Hükümet panelinden vergi ve harcama dengesini gözden geçir.' });
+  else ideas.push({ title: 'İttifak arayışı', action: `${state.parties.filter(p => p.id !== me.id).sort((a, b) => (state.partyRel[b.id] ?? 0) - (state.partyRel[a.id] ?? 0))[0].short} ile görüşme başlat.` });
+  return ideas;
+}
+
+// Çevrimdışı sohbet: basit kurallı yanıtlar
+export function offlineChat(state, chat, text) {
+  const t = text.toLowerCase();
+  if (chat.kind === 'country') {
+    const c = chat.with[0], rel = state.relations[c] ?? 0, name = state.countryInfo[c]?.name || c;
+    const positive = /işbirliği|dostluk|ticaret|anlaşma|ortak|yatırım|barış/.test(t);
+    const negative = /tehdit|yaptırım|kına|uyar|savaş/.test(t);
+    const delta = positive ? 3 : negative ? -6 : 1;
+    let agreement = { type: 'none', accepted: false, description: '', billId: '' };
+    if (/ticaret/.test(t) && rel > 10 && isGovHead(state)) agreement = { type: 'trade_deal', accepted: Math.random() < 0.5 + rel / 200, description: 'Ticaret anlaşması', billId: '' };
+    const reply = negative ? `${name} bu açıklamaları kabul edilemez buluyor.` : rel > 30 ? `${name} olarak dostluğumuza önem veriyoruz. Önerilerinizi olumlu karşılıyoruz.` : rel < -30 ? `İlişkilerimizdeki sorunlar çözülmeden ilerlemek zor.` : `Önerinizi değerlendireceğiz; somut adımlar görmek istiyoruz.`;
+    return { replies: [{ speaker: name, text: reply + (agreement.type !== 'none' ? (agreement.accepted ? ' Ticaret anlaşmasını imzalamaya hazırız.' : ' Ancak şu an bir ticaret anlaşması için erken.') : '') }], relationChanges: [], countryRelationDelta: delta, agreement };
+  }
+  const replies = [], relationChanges = [];
+  let agreement = { type: 'none', accepted: false, description: '', billId: '' };
+  for (const id of chat.with) {
+    const p = partyById(state, id), rel = state.partyRel[id] ?? 0;
+    const asksAlliance = /ittifak|birlikte seçime/.test(t), asksCoal = /koalisyon|hükümet ortaklığı/.test(t), asksBill = /kanun|teklif|destek/.test(t);
+    const dist = Math.hypot(p.econ - playerParty(state).econ, p.social - playerParty(state).social);
+    const willing = rel / 100 - dist * 0.5 + 0.3 + Math.random() * 0.3;
+    let text2;
+    if (asksAlliance || asksCoal || asksBill) {
+      const ok = willing > 0.35 && !(p.refuses || []).includes(state.playerId);
+      const type = asksAlliance ? 'alliance' : asksCoal ? 'coalition_pledge' : 'bill_support';
+      const bill = state.bills.find(b => b.status === 'pending');
+      agreement = { type, accepted: ok, description: ok ? 'Anlaşma sağlandı' : 'Reddedildi', billId: bill?.id || '' };
+      text2 = ok ? 'Bu konuda sizinle çalışmaya hazırız, ancak taleplerimizi de dikkate almanızı bekliyoruz.' : 'Şu aşamada bu öneriyi kabul edemeyiz; tabanımız buna hazır değil.';
+    } else text2 = rel > 20 ? 'Görüşlerinizi dikkatle dinledik, ortak noktalarımız var.' : 'Farklı düşündüğümüz konular çok, ama diyaloğa açığız.';
+    replies.push({ speaker: p.leader.split(' & ')[0], text: text2 });
+    relationChanges.push({ party: id, delta: 2 });
+  }
+  return { replies, relationChanges, countryRelationDelta: 0, agreement };
+}
+
+// ───────────────────────── Yeni ülke üretimi ─────────────────────────
+const COUNTRY_SCHEMA = S({
+  wikiLang: str, currency: str, adj: str,
+  system: S({ type: { type: 'string', enum: ['parliamentary', 'presidential'] }, legislature: str, seats: num, threshold: num, method: { type: 'string', enum: ['dhondt', 'saintelague', 'fptp'] }, termMonths: num, headTitle: str, presidentTwoRound: bool }),
+  nextElection: S({ y: num, m: num }),
+  economy: S({ gdp: num, growth: num, inflation: num, unemployment: num, interest: num, deficit: num, debt: num, gini: num, lifeExp: num, literacy: num }),
+  religions: arr(S({ id: str, name: str, religious: num, secular: num, minority: num })),
+  ethnics: arr(S({ id: str, name: str, minority: num })),
+  occupation: S(Object.fromEntries(OCCUPATIONS.map(o => [o.id, num]))),
+  regions: arr(S({ id: str, pop: num, urban: num, uni: num, rel: arr(S({ id: str, pct: num })), eth: arr(S({ id: str, pct: num })) })),
+  parties: arr(S({ id: str, name: str, short: str, leader: str, wikiTitle: str, leaderWikiTitle: str, color: str, econ: num, social: num, poll: num, seats: num, minorityEthnic: str, religious: num, urban: num })),
+  government: S({ head: str, parties: arr(str) }),
+  relations: arr(S({ country: str, value: num })),
+  trade: arr(S({ country: str, share: num })),
+});
+
+export async function aiGenerateCountry(country, regions) {
+  const system = `Bir siyaset simülasyonu için gerçek bir ülkenin güncel siyasi ve demografik verilerini üret. Bildiğin en güncel bilgileri kullan (gerçek partiler, gerçek genel başkanlar, yaklaşık anketler, son seçim sandalyeleri). Bilmediğin yerlerde makul tahmin yap.
+- parties: en önemli 5–9 parti. id kısa küçük harf (ör. "pp"). wikiTitle/leaderWikiTitle: wikiLang dilindeki Wikipedia makale başlıkları (logo ve fotoğraf için). color: parti rengi hex. econ/social −1..+1. poll: güncel anket yüzdesi. seats: mevcut meclis sandalyesi. religious/urban: −1..+1 seçmen eğilimi. minorityEthnic: güçlü olduğu etnik grup id'si veya boş.
+- regions: verilen bölge id'lerinin HER BİRİ için nüfus (milyon), kentleşme (0–1), üniversite mezunu oranı (0–1), din ve etnik dağılım yüzdeleri (yalnızca ilgili gruplar).
+- occupation: yetişkin nüfusun meslek dağılımı yüzdeleri (toplam 100).
+- relations: önemli 15–25 ülkeyle ilişki (−100..100), ISO3 kodlarıyla. trade: ana ticaret ortakları ve payları (0–0.3).
+- Tarih: Ocak 2027 başlangıcı.`;
+  const user = `Ülke: ${country.en} (${country.id}). Bölgeler (id | ad):\n${regions.map(r => `${r.id} | ${r.name}`).join('\n')}`;
+  return callJSON({ system, user, schema: COUNTRY_SCHEMA, purpose: 'country', maxTokens: 64000 });
+}
+
+export function scenarioFromAI(j, country, regions) {
+  const sys = j.system;
+  const reg = {};
+  const rmap = Object.fromEntries((j.regions || []).map(r => [r.id, r]));
+  for (const r of regions) {
+    const a = rmap[r.id] || {};
+    reg[r.id] = {
+      name: r.tr || r.name, pop: Math.max(0.01, +a.pop || 0.5), grp: r.grp || '', urban: clamp(+a.urban || 0.6, 0.05, 1), uni: clamp(+a.uni || 0.2, 0.02, 0.7),
+      rel: Object.fromEntries((a.rel || []).map(x => [x.id, +x.pct || 0])), eth: Object.fromEntries((a.eth || []).map(x => [x.id, +x.pct || 0])), occMod: {}, income: 1, fert: 1, attr: {},
+    };
+  }
+  const relIds = j.religions.map(r => r.id), ethIds = j.ethnics.map(e => e.id);
+  for (const r of Object.values(reg)) {
+    for (const id of relIds) r.rel[id] = r.rel[id] ?? 0; for (const id of ethIds) r.eth[id] = r.eth[id] ?? 0;
+    if (!Object.values(r.rel).some(v => v > 0)) r.rel[relIds[0]] = 100;
+    if (!Object.values(r.eth).some(v => v > 0)) r.eth[ethIds[0]] = 100;
+  }
+  const seats = Math.round(sys.seats || 300);
+  const parties = j.parties.map(p => ({
+    id: p.id.replace(/[^a-z0-9]/gi, '').toLowerCase() || ('p' + Math.random().toString(36).slice(2, 5)), name: p.name, short: p.short, leader: p.leader, wiki: p.wikiTitle || null, leaderWiki: p.leaderWikiTitle || null,
+    color: /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#888888', econ: clamp(+p.econ || 0, -1, 1), social: clamp(+p.social || 0, -1, 1), poll: Math.max(0.2, +p.poll || 1), seats: Math.max(0, Math.round(+p.seats || 0)),
+    aff: {
+      occ: { capitalist: (+p.econ || 0) * .7, worker: -(+p.econ || 0) * .4, farmer: (+p.religious || 0) * .3, student: -(+p.social || 0) * .5, retired: (+p.social || 0) * .2 },
+      rel: Object.fromEntries(j.religions.map(r => [r.id, (+p.religious || 0) * ((+r.religious || 0) - (+r.secular || 0)) * 1.2])),
+      eth: Object.fromEntries(j.ethnics.map(e => [e.id, e.id === p.minorityEthnic ? 2.2 : (+e.minority || 0) * -(+p.social || 0) * 0.8])),
+      urban: (+p.urban || 0) * 1.0, uni: -(+p.social || 0) * 0.5,
+    },
+  }));
+  const pollSum = parties.reduce((s, p) => s + p.poll, 0);
+  const seatSum = parties.reduce((s, p) => s + p.seats, 0);
+  const occ = j.occupation || {};
+  const govParties = (j.government?.parties || []).filter(id => parties.some(p => p.id === id));
+  const head = parties.some(p => p.id === j.government?.head) ? j.government.head : parties[0].id;
+  return {
+    id: country.id, name: country.name, adj: j.adj || country.name, wikiLang: j.wikiLang || 'en', currency: j.currency || '', flag: '',
+    regionLabel: 'Bölge', districtLabel: 'İlçe', generated: true,
+    system: {
+      type: sys.type === 'presidential' ? 'presidential' : 'parliamentary', legislature: sys.legislature || 'Meclis', seats, threshold: clamp(+sys.threshold || 0, 0, 15),
+      method: sys.method || 'dhondt', allocation: sys.method === 'fptp' ? 'district' : 'district', fptpK: 2.6, termMonths: clamp(Math.round(+sys.termMonths || 48), 24, 84),
+      headTitle: sys.headTitle || 'Başbakan', govTitle: 'Hükümet', presidentTwoRound: !!sys.presidentTwoRound, seatsMajority: Math.floor(seats / 2) + 1,
+    },
+    nextElection: { y: clamp(Math.round(+j.nextElection?.y || 2028), 2027, 2032), m: clamp(Math.round(+j.nextElection?.m || 6), 1, 12) },
+    economy: { gdp: +j.economy.gdp || country.gdp / 1000, growth: +j.economy.growth || 2, inflation: +j.economy.inflation || 3, unemployment: +j.economy.unemployment || 6, interest: +j.economy.interest || 4, deficit: +j.economy.deficit || -3, debt: +j.economy.debt || 60, gini: +j.economy.gini || 35, potential: clamp(+j.economy.growth || 2, 0, 7), natU: clamp(+j.economy.unemployment || 6, 2, 25), inflAnchor: clamp(+j.economy.inflation || 3, 1, 60), vol: clamp((+j.economy.inflation || 3) / 30, 0.15, 1), monetaryControl: false, inflTolerance: clamp((+j.economy.inflation || 3) * 0.8, 2.5, 40), lifeExp: +j.economy.lifeExp || 75, literacy: +j.economy.literacy || 95 },
+    policy: Object.fromEntries(POLICIES.map(p => [p.key, 50])),
+    ageBase: { a0: 18, a15: 13, a25: 28, a45: 25, a65: 16 }, eduBase: { low: 25, mid: 50, uni: 25 },
+    occBase: Object.fromEntries(OCCUPATIONS.map(o => [o.id, Math.max(0.3, +occ[o.id] || 5)])),
+    sat: Object.fromEntries(OCCUPATIONS.map(o => [o.id, 45])),
+    religions: j.religions.map((r, i) => ({ id: r.id, name: r.name, color: ['#2e8b57', '#d4a017', '#6b8e23', '#7f8c8d', '#8e44ad', '#c0392b'][i % 6], tags: { religious: clamp(+r.religious || 0, 0, 1), secular: clamp(+r.secular || 0, 0, 1), minorityReligion: clamp(+r.minority || 0, 0, 1) } })),
+    ethnics: j.ethnics.map((e, i) => ({ id: e.id, name: e.name, color: ['#5a7bb5', '#e2b33c', '#d35454', '#3c8d5a', '#8b5a2b', '#999999'][i % 6], tags: (+e.minority || 0) > 0.3 ? { minority: clamp(+e.minority, 0, 1) } : { nationalist: .4 } })),
+    regionGroups: {}, regions: reg,
+    parties: parties.map(p => ({ ...p, poll: p.poll / pollSum * 96, seats: seatSum ? Math.round(p.seats / seatSum * seats) : 0 })),
+    othersPoll: 4, othersSeats: 0,
+    government: { head, parties: govParties.length ? govParties : [head] },
+    alliances: [],
+    relations: Object.fromEntries((j.relations || []).map(r => [r.country, clamp(+r.value || 0, -100, 100)])),
+    trade: Object.fromEntries((j.trade || []).map(r => [r.country, clamp(+r.share || 0, 0, 0.4)])),
+  };
+}
+
+// Yapay zekâ yokken herhangi bir ülke için jenerik senaryo
+export function genericScenario(country, regions) {
+  const weights = regions.map(r => Math.max(0.05, r.area || 1));
+  const tot = weights.reduce((a, b) => a + b, 0);
+  const popM = (country.pop || 5e6) / 1e6;
+  const reg = {};
+  regions.forEach((r, i) => {
+    const u = 0.4 + ((i * 37) % 50) / 100;
+    reg[r.id] = { name: r.tr || r.name, pop: Math.max(0.01, popM * Math.pow(weights[i] / tot, 0.6) / regions.reduce((s, _, k) => s + Math.pow(weights[k] / tot, 0.6), 0)), grp: r.grp || '', urban: u, uni: 0.1 + u * 0.2, rel: { maj: 80, min: 12, none: 8 }, eth: { maj: 85, min: 15 }, occMod: {}, income: 1, fert: 1, attr: {} };
+  });
+  const mk = (id, name, short, color, econ, social, poll, seats) => ({ id, name, short, leader: `${short} Genel Başkanı`, color, econ, social, poll, seats, aff: { occ: { capitalist: econ * .7, worker: -econ * .4, student: -social * .5 }, rel: { maj: social * .6, none: -social * .8 }, eth: { min: -social * .7 }, urban: -social * .5, uni: -social * .4 } });
+  return {
+    id: country.id, name: country.name, adj: country.name, wikiLang: 'en', currency: '', flag: '', regionLabel: 'Bölge', districtLabel: 'İlçe', generated: true, generic: true,
+    system: { type: 'parliamentary', legislature: 'Ulusal Meclis', seats: 300, threshold: 5, method: 'dhondt', allocation: 'district', termMonths: 48, headTitle: 'Başbakan', govTitle: 'Hükümet', seatsMajority: 151 },
+    nextElection: { y: 2028, m: 6 },
+    economy: { gdp: (country.gdp || 50000) / 1000, growth: 2.5, inflation: 4, unemployment: 7, interest: 4, deficit: -3, debt: 55, gini: 36, potential: 2.5, natU: 6.5, inflAnchor: 3.5, vol: 0.3, monetaryControl: false, inflTolerance: 4, lifeExp: 74, literacy: 92 },
+    policy: Object.fromEntries(POLICIES.map(p => [p.key, 50])),
+    ageBase: { a0: 20, a15: 14, a25: 28, a45: 24, a65: 14 }, eduBase: { low: 30, mid: 48, uni: 22 },
+    occBase: { farmer: 8, worker: 13, service: 17, whitecollar: 10, civil: 7, artisan: 5, capitalist: 2, retired: 16, student: 6, unemployed: 6, homemaker: 10 },
+    sat: Object.fromEntries(OCCUPATIONS.map(o => [o.id, 45])),
+    religions: [{ id: 'maj', name: 'Çoğunluk dini', color: '#2e8b57', tags: { religious: 1 } }, { id: 'min', name: 'Azınlık dinleri', color: '#8e44ad', tags: { minorityReligion: 1 } }, { id: 'none', name: 'Dinsiz', color: '#7f8c8d', tags: { secular: 1 } }],
+    ethnics: [{ id: 'maj', name: 'Çoğunluk', color: '#5a7bb5', tags: { nationalist: .5 } }, { id: 'min', name: 'Azınlıklar', color: '#e2b33c', tags: { minority: 1 } }],
+    regionGroups: {}, regions: reg,
+    parties: [mk('mr', 'Merkez Sağ Parti', 'MSP', '#1f5fa8', .45, .4, 30, 105), mk('ml', 'Merkez Sol Parti', 'MLP', '#d0312d', -.4, -.3, 28, 95), mk('nat', 'Ulusal Parti', 'UP', '#2b2b6b', .3, .85, 14, 45), mk('lib', 'Liberal Parti', 'LP', '#f2b705', .7, -.5, 9, 25), mk('grn', 'Yeşiller', 'YŞL', '#2e9e4f', -.6, -.8, 8, 20), mk('left', 'Sol Birlik', 'SB', '#8e1b3f', -.9, -.6, 6, 10)],
+    othersPoll: 5, othersSeats: 0,
+    government: { head: 'mr', parties: ['mr', 'lib'] }, alliances: [], relations: {}, trade: {},
+  };
+}
