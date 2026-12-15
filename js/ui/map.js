@@ -1,0 +1,400 @@
+// Dünya haritası: ülkeler → il/eyalet → ilçe. Sürükle/yakınlaştır (fare, tekerlek, dokunmatik sıkıştırma).
+import { clamp, hashColor, mix, scaleColor, esc } from '../util.js';
+import { regionalShares, districtShares, regionApproval, partyById } from '../sim/engine.js';
+import { OCC } from '../data/common.js';
+import { gbDistrictOf } from '../data/gb.js';
+
+// Atlas paleti
+export const RAMP = ['#f2e8cf', '#e6cf95', '#d4a35a', '#b06a33', '#7a3320', '#4a1c14'];
+export const APPROVAL_RAMP = ['#8e2a22', '#c7643a', '#e9d6a2', '#8fae6c', '#2f6a4a'];
+const PAPER = '#efe5cb';
+const ATLAS = ['#dcc9a0', '#cfd2a8', '#e0bfa4', '#c3cdb4', '#e3d19a', '#d3bfae', '#c9bf9a', '#d8c4b8', '#bfcaa9', '#e6cdb0'];
+const atlasColor = (id) => { let h = 0; for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return ATLAS[h % ATLAS.length]; };
+const lead = (color, margin) => mix(PAPER, color, clamp(0.3 + margin / 28, 0.3, 1));
+
+const NS = 'http://www.w3.org/2000/svg';
+const W = 2000;
+const mercY = (lat) => (1 - Math.log(Math.tan(Math.PI / 4 + (Math.max(-85, Math.min(85, lat)) * Math.PI / 180) / 2)) / Math.PI) / 2 * W;
+const Y0 = mercY(84);
+export const project = (lon, lat) => [(lon + 180) / 360 * W, mercY(lat) - Y0];
+
+function el(tag, attrs = {}, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+function parseRings(d) {
+  return d.split('M').filter(Boolean).map(s => s.replace('Z', '').split('L').map(p => p.split(',').map(Number)));
+}
+function bboxOfD(d) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const m of d.matchAll(/(-?[\d.]+),(-?[\d.]+)/g)) { const x = +m[1], y = +m[2]; if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y; }
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+function pointInRings(x, y, rings) {
+  let inside = false;
+  for (const r of rings) for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+    const [xi, yi] = r[i], [xj, yj] = r[j];
+    if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+  }
+  return inside;
+}
+function areaOfRings(rings) {
+  let a = 0;
+  for (const r of rings) { let s = 0; for (let i = 0; i < r.length; i++) { const [x1, y1] = r[i], [x2, y2] = r[(i + 1) % r.length]; s += x1 * y2 - x2 * y1; } a += Math.abs(s) / 2; }
+  return a;
+}
+
+export class GameMap {
+  constructor(container, { onSelect, onHover } = {}) {
+    this.c = container; this.onSelect = onSelect; this.onHover = onHover;
+    this.mode = 'party'; this.sub = 'retired'; this.worldMode = 'political';
+    this.svg = el('svg', { class: 'map-svg', preserveAspectRatio: 'xMidYMid meet' }, container);
+    const defs = el('defs', {}, this.svg);
+    defs.innerHTML = `
+      <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="4" fill="#e3d6b6"/><line x1="0" y1="0" x2="0" y2="4" stroke="#9c8b68" stroke-width="1"/></pattern>`;
+    this.H = 1336.2;
+    el('rect', { x: -2000, y: -2000, width: 6000, height: 6000, fill: 'transparent' }, this.svg);
+    this.gGrat = el('g', { class: 'graticule' }, this.svg);
+    this.gCoast = el('g', { class: 'coast' }, this.svg);
+    this.gCountries = el('g', { class: 'countries' }, this.svg);
+    this.gAdm1 = el('g', { class: 'adm1' }, this.svg);
+    this.gAdm2 = el('g', { class: 'adm2' }, this.svg);
+    this.gAdm1Lines = el('g', { class: 'adm1-lines' }, this.svg);
+    this.gBorder = el('g', { class: 'border' }, this.svg);
+    this.gSel = el('g', { class: 'selection' }, this.svg);
+    this.gLabels = el('g', { class: 'labels' }, this.svg);
+    this.gLabC = el('g', { class: 'lab-c' }, this.gLabels);
+    this.gLab1 = el('g', { class: 'lab-1' }, this.gLabels);
+    this.gLab2 = el('g', { class: 'lab-2' }, this.gLabels);
+    this.vb = { x: 0, y: 0, w: W, h: this.H };
+    this.drawGraticule();
+    this.bindEvents();
+    new ResizeObserver(() => this.applyVB()).observe(container);
+  }
+
+  drawGraticule() {
+    let d = '';
+    for (let lon = -180; lon <= 180; lon += 15) { const [x] = project(lon, 0); d += `M${x},0L${x},${this.H}`; }
+    for (let lat = -60; lat <= 80; lat += 15) { const [, y] = project(0, lat); d += `M0,${y}L${W},${y}`; }
+    el('path', { d }, this.gGrat);
+  }
+
+  setWorld(world) {
+    this.world = world; this.H = world.H;
+    this.countryEls = {};
+    const frag = document.createDocumentFragment();
+    for (const c of world.countries) {
+      const p = el('path', { d: c.d, class: 'country', 'data-c': c.id });
+      this.countryEls[c.id] = p; frag.appendChild(p);
+    }
+    this.gCountries.appendChild(frag);
+    const all = world.countries.map(c => c.d).join('');
+    for (const k of ['c3', 'c2', 'c1']) el('path', { d: all, class: k }, this.gCoast);
+    const lf = document.createDocumentFragment();
+    for (const c of world.countries.slice().sort((a, b) => (b.pop || 0) - (a.pop || 0))) {
+      const t = el('text', { x: c.lx, y: c.ly, class: 'lab country-lab' + ((c.pop || 0) > 25e6 ? ' big' : (c.pop || 0) > 4e6 ? ' mid' : ' small') });
+      t.textContent = c.name; lf.appendChild(t);
+    }
+    this.gLabC.appendChild(lf);
+  }
+
+  async loadCountry(sc, a3, { localAdm2 = true } = {}) {
+    this.sc = sc; this.a3 = a3;
+    for (const g of [this.gAdm1, this.gAdm2, this.gAdm1Lines, this.gBorder, this.gLab1, this.gLab2, this.gSel]) g.innerHTML = '';
+    this.adm1 = []; this.adm2 = []; this.adm1Els = {}; this.adm2Els = {};
+    const res = await fetch(`assets/admin1/${a3}.json`).then(r => r.ok ? r.json() : { regions: [] }).catch(() => ({ regions: [] }));
+    this.adm1 = res.regions;
+    const frag = document.createDocumentFragment(), lines = document.createDocumentFragment(), labs = document.createDocumentFragment();
+    for (const f of this.adm1) {
+      f.district = this.districtOf(f);
+      const p = el('path', { d: f.d, class: 'a1', 'data-a1': f.id });
+      this.adm1Els[f.id] = p; frag.appendChild(p);
+      lines.appendChild(el('path', { d: f.d }));
+      const t = el('text', { x: f.lx, y: f.ly, class: 'lab a1-lab' });
+      t.textContent = sc.regions[f.district]?.name && sc.districtOf !== 'gb' ? sc.regions[f.district].name : (f.tr || f.name);
+      t._rw = bboxOfD(f.d).w; t._need = t.textContent.length * 7.4 + 6;
+      labs.appendChild(t);
+    }
+    this.gAdm1.appendChild(frag); this.gAdm1Lines.appendChild(lines); this.gLab1.appendChild(labs); this._lk = 0;
+    const cd = this.countryEls[a3]?.getAttribute('d');
+    if (cd) { el('path', { d: cd, class: 'player-border outer' }, this.gBorder); el('path', { d: cd, class: 'player-border' }, this.gBorder); this.bbox = bboxOfD(cd); }
+    else if (this.adm1.length) this.bbox = bboxOfD(this.adm1.map(f => f.d).join(''));
+    this.countryEls[a3]?.classList.add('is-player');
+    this.loadAdm2(a3, localAdm2);
+  }
+
+  districtOf(f) {
+    if (this.sc.districtOf === 'gb') return gbDistrictOf(f);
+    return f.id;
+  }
+
+  async loadAdm2(a3, local) {
+    let regions = null;
+    try {
+      if (local) { const r = await fetch(`assets/adm2/${a3}.json`); if (r.ok) regions = (await r.json()).regions; }
+      if (!regions) regions = await this.fetchGeoBoundaries(a3);
+    } catch (e) { console.warn('İlçe sınırları yüklenemedi', e); regions = []; }
+    if (this.a3 !== a3 || !regions?.length) return;
+    // il başına kentleşme tahmini (küçük alan = kentsel)
+    const byParent = {};
+    for (const d of regions) (byParent[d.p] = byParent[d.p] || []).push(d);
+    for (const list of Object.values(byParent)) {
+      const logs = list.map(d => Math.log(Math.max(1e-6, d.a)));
+      const m = logs.reduce((a, b) => a + b, 0) / logs.length;
+      const sd = Math.sqrt(logs.reduce((a, b) => a + (b - m) ** 2, 0) / logs.length) || 1;
+      list.forEach((d, i) => { d.ud = clamp(-(logs[i] - m) / sd * 0.16, -0.45, 0.35); });
+      const w = list.map(d => Math.exp(d.ud * 3) * Math.pow(Math.max(1e-6, d.a), 0.35));
+      const ws = w.reduce((a, b) => a + b, 0);
+      list.forEach((d, i) => { d.popShare = w[i] / ws; });
+    }
+    this.adm2 = regions;
+    const frag = document.createDocumentFragment(), labs = document.createDocumentFragment();
+    const a1ById = Object.fromEntries(this.adm1.map(f => [f.id, f]));
+    for (const d of regions) {
+      d.district = a1ById[d.p] ? a1ById[d.p].district : d.p;
+      const p = el('path', { d: d.d, class: 'a2', 'data-a2': d.id });
+      this.adm2Els[d.id] = p; frag.appendChild(p);
+      const t = el('text', { x: d.lx, y: d.ly, class: 'lab a2-lab' });
+      t.textContent = d.name; t._rw = bboxOfD(d.d).w; t._need = d.name.length * 5.4 + 4; labs.appendChild(t);
+    }
+    this.gAdm2.appendChild(frag); this.gLab2.appendChild(labs); this._lk = 0; this.applyVB();
+    if (this.state) this.update(this.state);
+    this.applyVB();
+  }
+
+  async fetchGeoBoundaries(a3) {
+    const url = `https://media.githubusercontent.com/media/wmgeolab/geoBoundaries/main/releaseData/gbOpen/${a3}/ADM2/geoBoundaries-${a3}-ADM2_simplified.geojson`;
+    const j = await fetch(url).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
+    const a1Rings = this.adm1.map(f => ({ id: f.id, rings: parseRings(f.d), lx: f.lx, ly: f.ly }));
+    const out = [];
+    let i = 0;
+    for (const f of j.features || []) {
+      const g = f.geometry; if (!g) continue;
+      const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+      const rings = [];
+      for (const poly of polys) for (const ring of poly) {
+        const step = ring.length > 400 ? Math.ceil(ring.length / 400) : 1;
+        const r = [];
+        for (let k = 0; k < ring.length; k += step) { const [x, y] = project(ring[k][0], ring[k][1]); r.push([Math.round(x * 100) / 100, Math.round(y * 100) / 100]); }
+        if (r.length >= 3) rings.push(r);
+      }
+      if (!rings.length) continue;
+      let sx = 0, sy = 0, n = 0;
+      for (const r of rings) for (const [x, y] of r) { sx += x; sy += y; n++; }
+      const cx = sx / n, cy = sy / n;
+      let parent = a1Rings.find(a => pointInRings(cx, cy, a.rings));
+      if (!parent) parent = a1Rings.reduce((best, a) => !best || (a.lx - cx) ** 2 + (a.ly - cy) ** 2 < (best.lx - cx) ** 2 + (best.ly - cy) ** 2 ? a : best, null);
+      out.push({ id: 'g' + (i++), name: f.properties?.shapeName || '?', p: parent?.id, lx: cx, ly: cy, a: areaOfRings(rings), d: rings.map(r => 'M' + r.map(p => p.join(',')).join('L') + 'Z').join('') });
+    }
+    return out;
+  }
+
+  // ───────── renklendirme ─────────
+  setMode(mode, sub) { this.mode = mode; if (sub) this.sub = sub; if (this.state) this.update(this.state); }
+  setWorldMode(m) { this.worldMode = m; if (this.state) this.update(this.state); }
+
+  regionValue(state, rid, r, shares) {
+    const m = this.mode;
+    if (m === 'party' || m === 'election') {
+      const sh = m === 'election' && state.elections[0] ? (state.elections[0].president?.regional?.[rid] || state.elections[0].regional[rid]) : shares[rid];
+      if (!sh) return { color: '#cfc2a3' };
+      const sorted = Object.entries(sh).filter(([k]) => k !== '_others').sort((a, b) => b[1] - a[1]);
+      if (!sorted.length) return { color: '#cfc2a3' };
+      const [win, v] = sorted[0], margin = v - (sorted[1]?.[1] || 0);
+      const p = partyById(state, win);
+      return { color: lead(p?.color || '#888', margin), sh };
+    }
+    if (m === 'religion' || m === 'ethnic') {
+      const key = m === 'religion' ? 'rel' : 'eth';
+      const list = m === 'religion' ? state.sc.religions : state.sc.ethnics;
+      const sorted = Object.entries(r[key]).sort((a, b) => b[1] - a[1]);
+      const g = list.find(x => x.id === sorted[0][0]);
+      return { color: mix(PAPER, g?.color || '#888', clamp((sorted[0][1] - 30) / 60, 0.25, 1)) };
+    }
+    if (m === 'occupation') return { color: scaleColor((r.occ[this.sub] || 0) / (Math.max(...Object.values(state.sc.regions).map(x => x.occ[this.sub] || 0)) || 1)) };
+    if (m === 'approval') return { color: scaleColor(clamp((regionApproval(state, r) - 25) / 40, 0, 1), APPROVAL_RAMP) };
+    if (m === 'income') return { color: scaleColor(clamp((r.income - 0.5) / 1.1, 0, 1)) };
+    if (m === 'urban') return { color: scaleColor(clamp(r.urban ?? .5, 0, 1)) };
+    if (m === 'education') return { color: scaleColor(clamp((r.edu?.uni || 0) / 50, 0, 1)) };
+    if (m === 'age') return { color: scaleColor(clamp(((r.age?.a65 || 10) - 5) / 20, 0, 1)) };
+    if (m === 'population') {
+      const f = this.adm1.filter(a => a.district === rid);
+      const area = f.reduce((s, a) => s + areaOfRings(parseRings(a.d)), 0) || 1;
+      return { color: scaleColor(clamp(Math.log10(r.pop / area * 1000 + 1) / 3.2, 0, 1)) };
+    }
+    return { color: '#cfc2a3' };
+  }
+
+  update(state) {
+    this.state = state;
+    if (!this.world) return;
+    const me = state.sc.id;
+    for (const [id, p] of Object.entries(this.countryEls)) {
+      if (id === me) { p.style.fill = PAPER; continue; }
+      if (this.worldMode === 'diplomacy') {
+        const r = state.relations[id] ?? 0;
+        p.style.fill = r >= 0 ? mix('#d9cdb0', '#3f7a4f', r / 100) : mix('#d9cdb0', '#9e2b25', -r / 100);
+      } else p.style.fill = atlasColor(id);
+    }
+    if (!this.adm1?.length) return;
+    const shares = (this.mode === 'party') ? regionalShares(state) : null;
+    this._shares = shares;
+    const cacheVals = {};
+    for (const f of this.adm1) {
+      const rid = f.district, r = state.sc.regions[rid];
+      if (!r) { this.adm1Els[f.id].style.fill = 'url(#hatch)'; continue; }
+      cacheVals[rid] = cacheVals[rid] || this.regionValue(state, rid, r, shares);
+      this.adm1Els[f.id].style.fill = cacheVals[rid].color;
+    }
+    for (const d of this.adm2) {
+      const rid = d.district, r = state.sc.regions[rid];
+      const pEl = this.adm2Els[d.id];
+      if (!r || !pEl) continue;
+      const base = cacheVals[rid] || this.regionValue(state, rid, r, shares);
+      if ((this.mode === 'party' || this.mode === 'election') && base.sh) {
+        const sh = districtShares(state, base.sh, rid, d.ud || 0);
+        const sorted = Object.entries(sh).filter(([k]) => k !== '_others').sort((a, b) => b[1] - a[1]);
+        const p = partyById(state, sorted[0][0]);
+        pEl.style.fill = lead(p?.color || '#888', sorted[0][1] - (sorted[1]?.[1] || 0));
+      } else if (this.mode === 'urban') pEl.style.fill = scaleColor(clamp((r.urban ?? .5) + (d.ud || 0), 0, 1));
+      else pEl.style.fill = base.color;
+    }
+  }
+
+  // Bir ilçenin tahmini verileri
+  districtInfo(state, d) {
+    const r = state.sc.regions[d.district];
+    if (!r) return null;
+    const shares = this._shares || regionalShares(state);
+    return { region: r, pop: r.pop * (d.popShare || 0.1), urban: clamp((r.urban ?? .6) + (d.ud || 0), 0.02, 1), shares: districtShares(state, shares[d.district], d.district, d.ud || 0) };
+  }
+
+  select(kind, id) {
+    this.gSel.innerHTML = '';
+    let d = null;
+    if (kind === 'a1') d = this.adm1Els[id]?.getAttribute('d');
+    if (kind === 'a2') d = this.adm2Els[id]?.getAttribute('d');
+    if (kind === 'country') d = this.countryEls[id]?.getAttribute('d');
+    if (d) { el('path', { d, class: 'sel-outline' }, this.gSel); el('path', { d, class: 'sel-outline inner' }, this.gSel); }
+  }
+
+  // ───────── görünüm ─────────
+  applyVB() {
+    const { x, y, w, h } = this.vb;
+    this.svg.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
+    const rect = this.svg.getBoundingClientRect();
+    const k = Math.min(rect.width / w, rect.height / h) || 1;
+    this.k = k;
+    const fs = (px) => `${px / k}px`;
+    this.gLabC.style.fontSize = fs(11);
+    this.gLab1.style.fontSize = fs(11);
+    this.gLab2.style.fontSize = fs(9.5);
+    const bw = this.bbox?.w || 100;
+    const vis = (g, on) => g.classList.toggle('hidden', !on);
+    const zoomCountry = w / bw;
+    vis(this.gAdm2, zoomCountry < 0.75 && this.adm2.length > 0);
+    vis(this.gLab2, zoomCountry < 0.6);
+    vis(this.gLab1, zoomCountry < 5 && zoomCountry >= 0.3);
+    this.svg.classList.toggle('z-far', w > 900);
+    this.svg.classList.toggle('z-mid', w <= 900 && w > 250);
+    this.svg.classList.toggle('z-near', w <= 250);
+    vis(this.gLabC, true);
+    // ekranda sığmayan etiketleri gizle (yalnızca yakınlaştırma değişince)
+    if (!this._lk || Math.abs(k - this._lk) / this._lk > 0.04) {
+      this._lk = k;
+      for (const g of [this.gLab1, this.gLab2]) for (const t of g.children) if (t._rw !== undefined) t.style.display = t._rw * k >= t._need ? '' : 'none';
+    }
+  }
+
+  focusCountry(pad = 0.06) {
+    if (!this.bbox) return;
+    const b = this.bbox, rect = this.c.getBoundingClientRect();
+    const ins = this.insets ? this.insets() : { l: 0, r: 0, t: 0, b: 0 };
+    const vw = Math.max(120, rect.width - ins.l - ins.r), vh = Math.max(120, rect.height - ins.t - ins.b);
+    const bw = b.w * (1 + pad * 2), bh = b.h * (1 + pad * 2);
+    const s = Math.min(vw / bw, vh / bh);
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    this.animateTo({ x: cx - (ins.l + vw / 2) / s, y: cy - (ins.t + vh / 2) / s, w: rect.width / s, h: rect.height / s });
+  }
+  focusWorld() {
+    const rect = this.c.getBoundingClientRect(); const ar = rect.width / Math.max(1, rect.height);
+    let w = W, h = W / ar; if (h < this.H) { h = this.H; w = h * ar; }
+    this.animateTo({ x: W / 2 - w / 2, y: this.H / 2 - h / 2, w, h });
+  }
+  animateTo(target, ms = 600) {
+    const from = { ...this.vb }, t0 = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - t, 3);
+      for (const k of ['x', 'y', 'w', 'h']) this.vb[k] = from[k] + (target[k] - from[k]) * e;
+      this.applyVB();
+      if (t < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+  zoomAt(factor, cx, cy) {
+    const rect = this.svg.getBoundingClientRect();
+    const { x, y, w, h } = this.vb;
+    const k = Math.min(rect.width / w, rect.height / h);
+    const offX = (rect.width - w * k) / 2, offY = (rect.height - h * k) / 2;
+    const px = x + (cx - rect.left - offX) / k, py = y + (cy - rect.top - offY) / k;
+    const nw = clamp(w / factor, 3, W * 1.6), nh = nw * h / w;
+    this.vb = { x: px - (px - x) * nw / w, y: py - (py - y) * nh / h, w: nw, h: nh };
+    this.applyVB();
+  }
+
+  bindEvents() {
+    const s = this.svg;
+    const pts = new Map();
+    let last = null, moved = 0, pinch = null, raf = 0;
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; this.applyVB(); }); };
+    s.addEventListener('wheel', (e) => { e.preventDefault(); this.zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY); }, { passive: false });
+    s.addEventListener('pointerdown', (e) => {
+      s.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pts.size === 1) { last = { x: e.clientX, y: e.clientY }; moved = 0; this._downTarget = e.target; }
+      if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) }; }
+    });
+    s.addEventListener('pointermove', (e) => {
+      if (!pts.has(e.pointerId)) { if (e.pointerType === 'mouse') this.hover(e); return; }
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pts.size === 2 && pinch) {
+        const [a, b] = [...pts.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+        this.zoomAt(d / pinch.d, (a.x + b.x) / 2, (a.y + b.y) / 2); pinch.d = d; moved += 10; return;
+      }
+      if (pts.size === 1 && last) {
+        const rect = s.getBoundingClientRect(); const k = Math.min(rect.width / this.vb.w, rect.height / this.vb.h);
+        const dx = e.clientX - last.x, dy = e.clientY - last.y; moved += Math.abs(dx) + Math.abs(dy);
+        this.vb.x -= dx / k; this.vb.y -= dy / k; last = { x: e.clientX, y: e.clientY }; schedule();
+      }
+    });
+    const up = (e) => {
+      pts.delete(e.pointerId);
+      if (pts.size < 2) pinch = null;
+      if (pts.size === 0) {
+        if (moved < 6 && this._downTarget) this.click(this._downTarget);
+        last = null;
+      } else { const p = [...pts.values()][0]; last = { x: p.x, y: p.y }; }
+    };
+    s.addEventListener('pointerup', up); s.addEventListener('pointercancel', up);
+    s.addEventListener('dblclick', (e) => this.zoomAt(2, e.clientX, e.clientY));
+    s.addEventListener('pointerleave', () => this.onHover?.(null));
+  }
+  click(t) {
+    if (t.dataset.a2) { const d = this.adm2.find(x => x.id === t.dataset.a2); this.select('a2', d.id); this.onSelect?.({ kind: 'district', d }); return; }
+    if (t.dataset.a1) { const f = this.adm1.find(x => x.id === t.dataset.a1); this.select('a1', f.id); this.onSelect?.({ kind: 'region', f, rid: f.district }); return; }
+    if (t.dataset.c) { this.select('country', t.dataset.c); this.onSelect?.({ kind: 'country', id: t.dataset.c }); return; }
+    this.gSel.innerHTML = ''; this.onSelect?.(null);
+  }
+  hover(e) {
+    const t = e.target;
+    let label = null;
+    if (t.dataset?.a2) { const d = this.adm2.find(x => x.id === t.dataset.a2); label = d && `${d.name} · ${this.state?.sc.regions[d.district]?.name || ''}`; }
+    else if (t.dataset?.a1) { const f = this.adm1.find(x => x.id === t.dataset.a1); label = f && (this.state?.sc.regions[f.district]?.name || f.name) + (this.sc?.districtOf === 'gb' ? ` · ${f.name}` : ''); }
+    else if (t.dataset?.c) label = this.world.countries.find(c => c.id === t.dataset.c)?.name;
+    this.onHover?.(label ? { label: esc(label), x: e.clientX, y: e.clientY } : null);
+  }
+}
+
+export { OCC };
