@@ -4,12 +4,14 @@ import { OCCUPATIONS, POLICIES, BILL_TEMPLATES } from './data/common.js';
 import { playerParty, partyById, isGovHead, inGov, govHeadName, monthsToElection, foreignLeader, foreignNote } from './sim/engine.js';
 import { threadsSummary, orgAvg, D, CATS, THREAD_KINDS, JUD } from './sim/realism.js';
 import { ourPower, basePower } from './sim/war.js';
+import { worldSummary, MOVE_KINDS, REGIME_NAME } from './sim/world.js';
 
 const KEY = 'kursu-ai-settings';
 const DEFAULT_BASE = 'https://api.deepseek.com';
 export const MODELS = [
-  { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro (önerilen, daha akıllı)' },
-  { id: 'deepseek-flash', name: 'DeepSeek Flash (hızlı ve ucuz)' },
+  { id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash (1214) · önerilen' },
+  { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro (daha yavaş, daha pahalı)' },
+  { id: 'deepseek/deepseek-v4.1-flash-1214', name: 'DeepSeek V4.1 Flash 1214 · OpenRouter adresiyle' },
 ];
 export const EFFORTS = [
   ['none', 'Kapalı (en hızlı)'],
@@ -17,13 +19,15 @@ export const EFFORTS = [
   ['high', 'Yüksek (önerilen)'],
   ['max', 'En yüksek (yavaş)'],
 ];
-const DEFAULTS = { provider: 'deepseek', model: 'deepseek-v4-pro', effort: 'high', enabled: true, apiKey: '', baseUrl: DEFAULT_BASE };
+const DEFAULTS = { provider: 'deepseek', mv: 2, model: 'deepseek-flash', effort: 'high', enabled: true, worldAI: true, apiKey: '', baseUrl: DEFAULT_BASE };
 
 export function getSettings() {
   let raw = {};
   try { raw = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch { raw = {}; }
   // eski (başka sağlayıcıya ait) ayarlar: anahtarı taşıma, varsayılanlardan başla
   let s = raw.provider === 'deepseek' ? { ...DEFAULTS, ...raw } : { ...DEFAULTS, enabled: raw.enabled !== false };
+  // V4.1 Flash 1214'e geçiş: eski kayıtlı model seçimini yeni varsayılana taşı
+  if (s.mv !== 2) { s.model = DEFAULTS.model; s.mv = 2; }
   if (!MODELS.some(m => m.id === s.model)) s.model = DEFAULTS.model;
   if (!EFFORTS.some(e => e[0] === s.effort)) s.effort = DEFAULTS.effort;
   return s;
@@ -54,9 +58,10 @@ async function chat(s, body) {
 }
 
 // Tek bir JSON yanıtı iste
-export async function callJSON({ system, user, schema, maxTokens = 16000, purpose = 'turn' }) {
+export async function callJSON({ system, user, schema, maxTokens = 16000, purpose = 'turn', effort = null }) {
   if (window.__KURSU_MOCK) return window.__KURSU_MOCK(purpose, { system, user, schema });
   const s = getSettings();
+  if (effort && s.effort !== 'none') s.effort = effort;
   // DeepSeek şema zorlamasını desteklemez: şemayı istemin içinde veriyoruz, JSON modu geçerli JSON'u garanti eder.
   const sys = `${system}\n\nYanıtını YALNIZCA tek bir geçerli JSON nesnesi olarak ver (json). Markdown, açıklama veya kod bloğu ekleme. Aşağıdaki JSON şemasına birebir uy; zorunlu (required) alanların hepsini doldur, enum alanlarında yalnızca listelenen değerleri kullan.\nJSON şeması:\n${JSON.stringify(schema)}`;
   const thinking = s.effort !== 'none';
@@ -174,6 +179,36 @@ ${ROLE_RULES}`;
   j.pollChanges = (j.pollChanges || []).filter(pc => pc.party !== state.playerId).map(pc => ({ ...pc, delta: clamp(+pc.delta || 0, -1.2, 1.2) }));
   j.fundsDelta = 0;
   return j;
+}
+
+// ───────────────────────── Dünya: yapay zekâ hükümetleri ─────────────────────────
+const WORLD_SCHEMA = S({
+  moves: arr(S({ week: { type: 'integer', minimum: 1, maximum: 4 }, country: str, kind: { type: 'string', enum: MOVE_KINDS }, target: str, headline: str, body: str })),
+  column: S({ title: str, author: str, text: str }),
+});
+export const worldAIEnabled = () => aiEnabled() && getSettings().worldAI !== false;
+export async function aiWorld(state) {
+  const { actors, text } = worldSummary(state);
+  const me = state.sc.id;
+  const system = `Sen "Kürsü" adlı gerçekçi siyaset simülasyonunda DÜNYADAKİ DİĞER ÜLKELERİN HÜKÜMETLERİNİ yöneten yapay zekâsın. Oyuncu ${state.sc.name} (${me}) ülkesinde oynuyor; onun kararlarını SEN vermezsin, yalnızca diğer ülkelerin ona ve birbirlerine tepkisini belirlersin.
+Önümüzdeki ayın 4 haftası için ülkelerin hamlelerini üret (toplam 6–12 hamle). Her hamle bir gazete haberine dönüşür.
+GERÇEKÇİLİK KURALLARI:
+1) Her ülke kendi ulusal çıkarına, rejim türüne, ittifaklarına, liderinin bilinen tutumuna ve ekonomik durumuna göre davranır. Çoğu hamle sıradan diplomasidir (açıklama, ziyaret, kınama, ticaret, tatbikat, yaptırım).
+2) declare_war ÇOK nadirdir: yalnızca gerginlik 60+ olan, güç dengesi uygun ve kriz merdiveni (mobilize → ultimatum) zaten tırmanmış çiftlerde. Nükleer güçler birbirine savaş açmaz; NATO üyesine saldırı neredeyse imkânsızdır. Oyun motoru her savaş ilanını ayrıca denetler ve çoğunu tehdide indirger.
+3) Süren savaşlarda taraflar yoruldukça (yorgunluk 60+) offer_peace/ceasefire, arabulucular (Türkiye, Katar, Suudi Arabistan, Çin, ABD vb.) mediate dener. Müttefikler military_aid gönderir.
+4) Oyuncunun ülkesine (${me}) yönelik 1–3 hamle olabilir: ilişkiye, son gelişmelere ve oyuncunun eylemlerine tepki olarak (destek, kınama, ticaret, yaptırım, tatbikat, tehdit). Gerekçesiz düşmanlık yapma.
+5) country ve target alanlarına ISO3 kodu yaz (target yoksa boş). Yalnızca listedeki ya da dünyada gerçekten var olan ülkeleri kullan. headline: kısa Türkçe gazete başlığı. body: 1–2 cümle ayrıntı.
+6) column: Bu ayın dünya gündemi hakkında bir köşe yazısı (kurgusal köşe yazarı, 80–140 kelime, analitik).
+${ROLE_RULES}`;
+  const user = `Tarih: ${fmtDate(state.t)}. Oyuncunun ülkesi: ${state.sc.name}, rejim: ${state.sc.system.headTitle}.
+${text}
+Oyuncunun son eylemleri: ${(state.lastActions || []).join('; ') || 'yok'}
+Oyuncu ülkesinin önemli ilişkileri: ${Object.entries(state.relations).filter(([, v]) => Math.abs(v) >= 40).sort((a, b) => a[1] - b[1]).slice(0, 14).map(([c, v]) => `${c} ${round(v)}`).join(', ')}`;
+  const j = await callJSON({ system, user, schema: WORLD_SCHEMA, purpose: 'world', maxTokens: 12000, effort: 'low' });
+  const W = state.W, ok = (c) => c && (W.c[c] && !W.c[c].gone || c === me);
+  const moves = (j.moves || []).filter(m => m && W.c[m.country] && !W.c[m.country].gone && MOVE_KINDS.includes(m.kind) && (!m.target || ok(m.target)))
+    .slice(0, 14).map(m => ({ week: clamp(Math.round(+m.week || 1), 1, 4), country: m.country, kind: m.kind, target: m.target || null, headline: String(m.headline || '').slice(0, 140), body: String(m.body || '').slice(0, 400), ai: true }));
+  return { moves, column: j.column?.text ? { title: String(j.column.title || '').slice(0, 100), author: String(j.column.author || '').slice(0, 60), text: String(j.column.text).slice(0, 1400) } : null, actors };
 }
 
 const CHAT_SCHEMA = S({
