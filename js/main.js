@@ -7,6 +7,8 @@ import buildGB from './data/gb.js';
 import buildUS from './data/us.js';
 import * as E from './sim/engine.js';
 import * as AI from './ai.js';
+import * as R from './sim/realism.js';
+import * as W from './sim/war.js';
 import { GameMap, RAMP, APPROVAL_RAMP } from './ui/map.js';
 import { hemicycle, donut, legend, bars, satColor, lineChart, compass, gauge } from './ui/charts.js';
 import { hydrate, partyLogo, leaderPhoto, badge } from './logos.js';
@@ -14,7 +16,7 @@ import { ic, EMBLEM, flagImg } from './ui/icons.js';
 
 const CURATED = { TUR: buildTR, DEU: buildDE, GBR: buildGB, USA: buildUS };
 const SAVE_KEY = 'kursu-save-v3';
-const PANEL_NO = { actions: '01', chats: '02', government: '03', parliament: '04', people: '05', economy: '06', diplomacy: '07', parties: '08', news: '09' };
+const PANEL_NO = { actions: '01', chats: '02', government: '03', parliament: '04', people: '05', economy: '06', diplomacy: '07', parties: '08', news: '09', agenda: '10' };
 
 let world = null, map = null, state = null;
 const ui = { panel: null, sel: null, chatId: null, busy: false, peopleScope: null, billDraft: null };
@@ -29,6 +31,7 @@ function toast(msg, kind = '') {
 }
 function openModal(html, { wide = false, onClose = null } = {}) {
   const m = $('#modal');
+  $('#toasts').innerHTML = '';
   m.innerHTML = `<div class="box ${wide ? 'wide' : ''}">${html}</div>`;
   m.classList.remove('hidden');
   m._onClose = onClose;
@@ -42,7 +45,9 @@ const P = (id) => E.partyById(state, id);
 const me = () => E.playerParty(state);
 const leaderName = (p) => (p.leader || '').split(' & ')[0];
 const roleText = () => E.isGovHead(state) ? `İktidar · ${state.sc.system.headTitle}` : E.inGov(state) ? 'Koalisyon ortağı' : 'Muhalefet';
-const iso2Of = (a3) => world?.countries.find(c => c.id === a3)?.iso2;
+let _iso2 = null;
+const iso2Of = (a3) => { if (!_iso2 && world) _iso2 = Object.fromEntries(world.countries.map(c => [c.id, c.iso2])); return _iso2?.[a3]; };
+const flagOf = (a3, w = 26) => flagImg(iso2Of(a3), w);
 const today = () => { const d = new Date(); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`; };
 
 // ───────────────────────── açılış ─────────────────────────
@@ -64,7 +69,7 @@ async function boot() {
   if (saved) {
     try {
       const s = JSON.parse(saved);
-      if (s.v === E.SAVE_VERSION) return startScreen(s);
+      if (s.v >= 3 && s.v <= E.SAVE_VERSION) return startScreen(s);
     } catch { /* bozuk kayıt */ }
   }
   startScreen(null);
@@ -98,7 +103,7 @@ function pickOtherCountry() {
   openModal(`${mhead('Dosya seçimi', 'Bir ülke seç')}<div class="content">
     <input id="cSearch" placeholder="Ülke ara…" autofocus>
     <div class="col" id="cList" style="max-height:50vh;overflow:auto;gap:0"></div>
-    <div class="note ${AI.aiEnabled() ? '' : 'red'}">${AI.aiEnabled() ? 'Yapay zekâ bu ülkenin gerçek partilerini, liderlerini ve demografisini derleyecek.' : 'Yapay zekâ kapalı: bu ülke jenerik partilerle oynanır. Gerçek partiler için sağ üstteki ayarlardan Claude API anahtarı ekleyin.'}</div>
+    <div class="note ${AI.aiEnabled() ? '' : 'red'}">${AI.aiEnabled() ? 'Yapay zekâ bu ülkenin gerçek partilerini, liderlerini ve demografisini derleyecek.' : 'Yapay zekâ kapalı: bu ülke jenerik partilerle oynanır. Gerçek partiler için sağ üstteki ayarlardan DeepSeek API anahtarı ekleyin.'}</div>
   </div><footer><button class="btn" id="backBtn">${ic('left', 15)} Geri</button></footer>`);
   const render = (q = '') => {
     $('#cList').innerHTML = list.filter(c => c.name.toLowerCase().includes(q.toLowerCase()) || c.en.toLowerCase().includes(q.toLowerCase())).slice(0, 80)
@@ -146,6 +151,7 @@ function choosePartyScreen(sc, a3) {
       ${badge({ lang, title: p.leaderWiki, text: p.leader, color: p.color, size: 40, cls: 'face' })}</button>`).join('')}
       <button class="party-card" data-p="__custom" style="--c:var(--red)"><span class="badge" style="--c:var(--paper2);--s:44px;color:var(--ink);text-shadow:none">${ic('plus', 22)}</span><div><div class="pc-name">Kendi partini kur</div><div class="muted small">Sıfırdan başla (%1,5)</div></div></button>
     </div>
+    <div class="card"><h3>Zorluk</h3><div class="diff-row">${Object.entries(R.DIFFS).map(([id, d]) => `<button class="diff-opt ${id === 'real' ? 'on' : ''}" data-diff="${id}"><b>${d.name}</b><span>${esc(d.desc)}</span></button>`).join('')}</div></div>
     <div id="customForm" class="card hidden"><h3>Kuruluş dilekçesi</h3><div class="form-grid">
       <label>Parti adı<input id="cfName" value="Yeni Yol Partisi"></label>
       <label>Kısaltma<input id="cfShort" value="YYP" maxlength="8"></label>
@@ -166,11 +172,15 @@ function choosePartyScreen(sc, a3) {
     custom = b.dataset.p === '__custom'; chosen = b.dataset.p;
     $('#customForm').classList.toggle('hidden', !custom);
   }));
+  let diff = 'real';
+  $$('[data-diff]').forEach(b => b.addEventListener('click', () => { diff = b.dataset.diff; $$('[data-diff]').forEach(x => x.classList.toggle('on', x === b)); }));
   $('#backBtn').addEventListener('click', () => startScreen(null));
   $('#goBtn').addEventListener('click', async () => {
     const opts = custom ? { customParty: { name: $('#cfName').value.trim() || 'Yeni Parti', short: $('#cfShort').value.trim() || 'YP', leader: $('#cfLeader').value.trim() || 'Genel Başkan', color: $('#cfColor').value, econ: +$('#cfEcon').value / 100, social: +$('#cfSoc').value / 100, homeRegion: $('#cfHome').value || null, minorityFocus: !!$('#cfMin').value } } : { partyId: chosen };
     ui.modalLocked = false; closeModal();
     state = E.newGame(sc, opts, world.countries);
+    state.diff = diff;
+    R.ensure(state, world.countries);
     await enterGame(a3);
     toast(`${esc(me().name)} — ${esc(sc.name)} siyasetine hoş geldiniz.`, 'good');
     showPanel('actions');
@@ -178,8 +188,9 @@ function choosePartyScreen(sc, a3) {
 }
 
 async function loadGame(s) {
-  state = s;
+  state = R.ensure(s, world.countries);
   await enterGame(state.sc.id);
+  if (state.gameOver) gameOverScreen();
 }
 
 async function enterGame(a3) {
@@ -217,8 +228,10 @@ function renderAll() {
   const y = Math.floor(state.t / 12), m = state.t % 12;
   $('#dateVal').innerHTML = `<div class="cal-y">${y}</div><div class="cal-m">${MONTHS[m]}</div><small class="${mte <= 3 ? 'camp' : ''}">${mte <= 0 ? 'SEÇİM GÜNÜ' : mte <= 3 ? `KAMPANYA · SEÇİME ${mte} AY` : `SEÇİME ${mte} AY`}</small>`;
   $('#dateVal').title = 'Seçim tarihi: ' + fmtDate(state.nextElection);
-  $('#actCnt').textContent = state.pendingActions.length;
+  $('#actCnt').textContent = `${state.pendingActions.length}/${R.actionCapacity(state)}`;
   $('#actCnt').classList.toggle('hidden', !state.pendingActions.length);
+  const hot = state.threads.filter(t => t.heat >= 50).length;
+  $('#agCnt').textContent = state.threads.length; $('#agCnt').classList.toggle('hidden', !state.threads.length); $('#agCnt').classList.toggle('hot', hot > 0);
   renderStatus();
   renderModes();
   map.update(state);
@@ -235,6 +248,9 @@ function renderStatus() {
       <div class="mono muted" style="font-size:10px;letter-spacing:.12em">${esc(state.sc.system.headTitle.toUpperCase())}</div><b>${esc(E.govHeadName(state))}</b>
       <div class="muted">${esc(state.gov.parties.map(id => P(id)?.short).join(' + '))}</div>
       <div style="margin-top:3px">İstikrar <b class="num" style="font-family:var(--mono);font-size:13px">${fmt(state.stability, 0)}</b><span class="muted">/100</span></div></div></div>
+    ${state.wars.map(w => `<div class="war-line" data-war="${w.c}">${ic('shield', 14)}<b>SAVAŞ · ${esc(state.countryInfo[w.c]?.name)}</b><span class="grow"></span><span class="mono">cephe ${signed(w.front, 0)} · işgal %${fmt(w.occ, 0)}</span></div>`).join('')}
+    <div class="meters">${meter('Parti birliği', state.unity, 'Düşükse parti içi muhalefet ve kurultay riski doğar')}${meter('İnandırıcılık', state.cred, 'Vaatlerinizin ve iddialarınızın kamuoyunda karşılığı')}${meter('Piyasa güveni', state.market, 'Düşükse kur şoku, faiz artışı ve durgunluk riski')}</div>
+    ${state.threads.length ? `<div class="th-chips">${state.threads.slice().sort((a, b) => b.heat - a.heat).slice(0, 4).map(t => `<button class="th-chip ${t.heat >= 65 ? 'hot' : t.heat >= 35 ? 'warm' : ''}" data-th="${t.id}" title="${esc(R.threadStage(t))}"><i style="width:${t.heat}%"></i><span>${esc(t.title)}</span></button>`).join('')}</div>` : ''}
     <div class="kpis">
       <div class="kpi"><b>${fmt(state.econ.inflation)}</b><span>Enflasyon %</span></div>
       <div class="kpi"><b>${fmt(state.econ.unemployment)}</b><span>İşsizlik %</span></div>
@@ -242,11 +258,17 @@ function renderStatus() {
     </div>
     <div class="col" style="gap:7px">${ps.slice(0, 9).map(p => `<div class="poll-row ${p.id === state.playerId ? 'me' : ''}">${partyLogo(state, p, 24)}<div><div class="row" style="justify-content:space-between"><span>${esc(p.short)}</span><span class="seats">${p.seats ? p.seats + ' snd.' : ''}</span></div><div class="pb"><i style="width:${p.poll / maxPoll * 100}%;background:${p.color}"></i></div></div><b>${fmt(p.poll)}</b></div>`).join('')}</div>
     <div class="mono muted" style="font-size:10px;letter-spacing:.06em">AYLIK ANKET ORTALAMASI · % OY</div>`;
+  $$('#statusBody [data-th]').forEach(b => b.addEventListener('click', () => { ui.thSel = b.dataset.th; showPanel('agenda'); }));
+  $$('#statusBody [data-war]').forEach(b => b.addEventListener('click', () => focusCountryOnMap(b.dataset.war)));
+}
+function meter(label, v, tip) {
+  const c = v >= 60 ? 'var(--good)' : v >= 38 ? 'var(--brass)' : 'var(--bad)';
+  return `<div class="meter" title="${esc(tip)}"><div class="row" style="justify-content:space-between"><span>${label}</span><b style="color:${c}">${Math.round(v)}</b></div><div class="mbar"><i style="width:${clamp(v, 0, 100)}%;background:${c}"></i></div></div>`;
 }
 
 const MODES = [
   ['party', 'ballot', 'Anket'], ['election', 'box', 'Son seçim'], ['approval', 'smile', 'Memnuniyet'], ['religion', 'dome', 'Din'], ['ethnic', 'faces', 'Etnik'],
-  ['occupation', 'tools', 'Meslek'], ['income', 'coins', 'Gelir'], ['education', 'cap', 'Eğitim'], ['urban', 'city', 'Kentleşme'], ['age', 'hourglass', 'Yaşlı nüfus'], ['population', 'dots', 'Yoğunluk'],
+  ['occupation', 'tools', 'Meslek'], ['income', 'coins', 'Gelir'], ['education', 'cap', 'Eğitim'], ['urban', 'city', 'Kentleşme'], ['age', 'hourglass', 'Yaşlı nüfus'], ['population', 'dots', 'Yoğunluk'], ['org', 'pin', 'Örgütümüz'],
 ];
 function renderModes() {
   const occSel = `<select id="occSel">${OCCUPATIONS.map(o => `<option value="${o.id}" ${map.sub === o.id ? 'selected' : ''}>${o.name}</option>`).join('')}</select>`;
@@ -260,14 +282,16 @@ function renderModes() {
 function renderLegend() {
   const lb = $('#legendBox');
   const ramp = (stops, lo, hi) => `<span>${lo}<span class="ramp" style="background:linear-gradient(90deg,${stops.join(',')})"></span>${hi}</span>`;
-  const label = { income: ['Yoksul', 'Varlıklı'], education: ['Az eğitimli', 'Üniversiteli'], urban: ['Kırsal', 'Kentsel'], age: ['Genç', 'Yaşlı'], population: ['Seyrek', 'Yoğun'], occupation: ['Az', 'Çok'] };
+  const label = { org: ['Örgüt yok', 'Güçlü örgüt'], income: ['Yoksul', 'Varlıklı'], education: ['Az eğitimli', 'Üniversiteli'], urban: ['Kırsal', 'Kentsel'], age: ['Genç', 'Yaşlı'], population: ['Seyrek', 'Yoğun'], occupation: ['Az', 'Çok'] };
   let html = '';
   if (map.mode === 'party' || map.mode === 'election') html = state.parties.filter(p => p.poll > 1.5).map(p => `<span><i style="background:${p.color}"></i>${esc(p.short)}</span>`).join('') + '<span class="muted">· koyu = açık farkla önde</span>';
   else if (map.mode === 'religion') html = state.sc.religions.map(r => `<span><i style="background:${r.color}"></i>${esc(r.name)}</span>`).join('');
   else if (map.mode === 'ethnic') html = state.sc.ethnics.map(r => `<span><i style="background:${r.color}"></i>${esc(r.name)}</span>`).join('');
   else if (map.mode === 'approval') html = ramp(APPROVAL_RAMP, 'Öfkeli', 'Memnun');
+  else if (map.mode === 'org') html = ramp(['#efe5cb', '#d8c99c', '#a9a46a', '#6e8a4f', '#3c6440', '#1f3d2b'], ...label.org);
   else html = ramp(RAMP, ...(label[map.mode] || ['Düşük', 'Yüksek']));
   if (map.worldMode === 'diplomacy') html += `<span class="muted">·</span><span><i style="background:#9e2b25"></i>Gergin</span><span><i style="background:#3f7a4f"></i>Dost</span>`;
+  if (state.wars.length) html += `<span><i style="background:repeating-linear-gradient(-45deg,#8e2a22 0 2px,#d9a48c 2px 5px)"></i>Savaş</span>`;
   lb.innerHTML = html; lb.classList.remove('hidden');
 }
 
@@ -296,7 +320,7 @@ function renderInfo() {
     const appr = E.regionApproval(state, r);
     html = infoHead(`${esc(state.sc.regionLabel)}${state.sc.regionGroups?.[r.grp] ? ' · ' + esc(state.sc.regionGroups[r.grp]) : ''}`, `${esc(r.name)}${state.sc.districtOf === 'gb' ? `<div class="sub">${esc(sel.f.name)}</div>` : ''}`) + `<div class="ibody">
       <div class="stat-grid"><div class="stat"><b>${fmt(r.pop, 2)} M</b><span>Nüfus</span></div><div class="stat"><b>${r.seats ?? '—'}${r.ev ? ' / ' + r.ev : ''}</b><span>${r.ev ? 'Sandalye / seçici' : 'Milletvekili'}</span></div>
-      <div class="stat"><b style="color:${satColor(appr)}">%${fmt(appr, 0)}</b><span>Hükümete memnuniyet</span></div><div class="stat"><b>%${fmt((r.urban ?? 0.6) * 100, 0)}</b><span>Kentleşme</span></div></div>
+      <div class="stat"><b style="color:${satColor(appr)}">%${fmt(appr, 0)}</b><span>Hükümete memnuniyet</span></div><div class="stat"><b>%${fmt((r.urban ?? 0.6) * 100, 0)}</b><span>Kentleşme</span></div><div class="stat"><b>${fmt(state.org[sel.rid] ?? 0, 0)}<span class="muted" style="font-size:11px">/100</span></b><span>Örgütümüz</span></div></div>
       <div class="card"><h3>Anket projeksiyonu</h3>${shareBars(sh)}</div>
       ${last ? `<div class="card"><h3>Son seçim</h3>${shareBars(last, 3)}</div>` : ''}
       <div class="card"><h3>Toplum</h3><div class="small">${ic('dome', 14)} ${top3(r.rel, state.sc.religions)}</div><div class="small" style="margin-top:4px">${ic('faces', 14)} ${top3(r.eth, state.sc.ethnics)}</div></div>
@@ -312,18 +336,21 @@ function renderInfo() {
   } else if (sel.kind === 'country') {
     const c = world.countries.find(x => x.id === sel.id);
     if (c.id === state.sc.id) { box.classList.add('hidden'); document.body.classList.remove('info-open'); return; }
+    const annexed = state.annexed.some(a => a.c === c.id);
     const rel = state.relations[c.id] ?? 0;
-    const tr = state.treaties.filter(t => t.c === c.id).map(t => `<span class="chip">${ic(TREATY[t.type][0], 13)} ${TREATY[t.type][1]}</span>`).join('');
+    const tr = state.treaties.filter(t => t.c === c.id).map(t => `<span class="chip">${ic(TREATY[t.type][0], 13)} ${TREATY[t.type][1]}${t.by === 'them' ? ' (bize karşı)' : ''}</span>`).join('');
     const leader = E.foreignLeader(state, c.id);
     html = infoHead(`${esc(c.cont)}${c.sub ? ' · ' + esc(c.sub) : ''}`, `<span class="row" style="gap:10px">${flagImg(c.iso2, 34)}${esc(c.name)}</span>`) + `<div class="ibody">
       <div class="stat-grid"><div class="stat"><b>${fmt(c.pop / 1e6, 1)} M</b><span>Nüfus</span></div><div class="stat"><b>$${fmt(c.gdp / 1000, 0)} mlr</b><span>GSYH</span></div></div>
-      ${leader ? `<div class="row">${badge({ lang: 'tr', title: leader, text: leader, color: hashColor(c.id), size: 42, cls: 'face' })}<div><div class="mono muted" style="font-size:10px;letter-spacing:.12em">DEVLET/HÜKÜMET BAŞKANI</div><b style="font-family:var(--display);font-size:16px">${esc(leader)}</b></div></div>` : ''}
-      <div><div class="row small" style="justify-content:space-between"><span class="mono muted" style="font-size:10px;letter-spacing:.12em">İLİŞKİ</span><b class="num" style="color:${rel >= 0 ? 'var(--good)' : 'var(--bad)'}">${signed(rel, 0)}</b></div>
-      <div style="height:10px;background:#00000014;margin-top:4px;position:relative;border:1px solid var(--rule)"><i style="position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:var(--ink)"></i><i style="position:absolute;left:${rel >= 0 ? 50 : 50 + rel / 2}%;height:100%;width:${Math.abs(rel) / 2}%;background:${rel >= 0 ? 'var(--good)' : 'var(--bad)'}"></i></div></div>
+      ${annexed ? `<div class="note red">${esc(c.name)} ${esc(state.sc.name)} tarafından ilhak edildi. Uluslararası toplum ilhakı tanımıyor.</div>` : ''}
+      ${leader && !annexed ? `<div class="row">${badge({ lang: 'tr', title: leader, text: leader, color: hashColor(c.id), size: 42, cls: 'face' })}<div><div class="mono muted" style="font-size:10px;letter-spacing:.12em">DEVLET/HÜKÜMET BAŞKANI</div><b style="font-family:var(--display);font-size:16px">${esc(leader)}</b></div></div>` : ''}
+      ${annexed ? '' : `<div><div class="row small" style="justify-content:space-between"><span class="mono muted" style="font-size:10px;letter-spacing:.12em">İLİŞKİ</span><b class="num" style="color:${rel >= 0 ? 'var(--good)' : 'var(--bad)'}">${signed(rel, 0)}</b></div>
+      <div style="height:10px;background:#00000014;margin-top:4px;position:relative;border:1px solid var(--rule)"><i style="position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:var(--ink)"></i><i style="position:absolute;left:${rel >= 0 ? 50 : 50 + rel / 2}%;height:100%;width:${Math.abs(rel) / 2}%;background:${rel >= 0 ? 'var(--good)' : 'var(--bad)'}"></i></div></div>`}
       ${tr ? `<div class="chips">${tr}</div>` : ''}
-      <div class="card"><h3>Diplomatik adımlar</h3><div class="col" style="gap:6px">${DIPLO_ACTIONS.map(a => `<button class="btn sm" style="justify-content:space-between" data-da="${a.id}" ${!E.isGovHead(state) && !a.oppositionOk ? 'disabled' : ''}><span class="row" style="gap:7px">${ic(DIPLO_IC[a.id] || 'globe', 14)}${esc(a.name)}</span><span class="mono" style="font-weight:400">${a.pc} SRM</span></button>`).join('')}
-      <button class="btn sm primary" id="infoChat">${ic('chat', 14)} Liderle görüş</button></div></div>
-      ${!E.isGovHead(state) ? '<div class="note">Dış politika adımları yalnızca hükümet başkanıyken mümkündür.</div>' : ''}</div>`;
+      ${annexed ? '' : militaryCard(c)}
+      ${annexed || W.atWar(state, c.id) ? '' : `<div class="card"><h3>Diplomatik adımlar</h3><div class="col" style="gap:6px">${DIPLO_ACTIONS.map(a => `<button class="btn sm" style="justify-content:space-between" data-da="${a.id}" ${!E.isGovHead(state) && !a.oppositionOk ? 'disabled' : ''}><span class="row" style="gap:7px">${ic(DIPLO_IC[a.id] || 'globe', 14)}${esc(a.name)}</span><span class="mono" style="font-weight:400">${a.pc} SRM</span></button>`).join('')}
+      <button class="btn sm primary" id="infoChat">${ic('chat', 14)} Liderle görüş</button></div></div>`}
+      ${!E.isGovHead(state) && !annexed ? '<div class="note">Dış politika ve askerî kararlar yalnızca hükümet başkanının yetkisindedir.</div>' : ''}</div>`;
   }
   box.innerHTML = html; box.classList.remove('hidden'); hydrate(box);
   document.body.classList.add('info-open');
@@ -334,11 +361,64 @@ function renderInfo() {
     addAction(`${name}'da büyük bir miting düzenle ve yerel sorunları dinle.`);
   });
   $('#infoChat')?.addEventListener('click', () => startChat('country', [sel.id]));
+  $$('#info [data-mil]').forEach(b => b.addEventListener('click', () => militaryAction(sel.id, b.dataset.mil)));
+  $$('#info [data-stance]').forEach(b => b.addEventListener('click', () => { W.setStance(state, sel.id, b.dataset.stance); save(); renderAll(); }));
+  $$('#info [data-peace]').forEach(b => b.addEventListener('click', () => {
+    const r = W.offerPeace(state, sel.id, b.dataset.peace);
+    toast(esc(r.msg), r.ok ? 'good' : 'bad'); save(); renderAll();
+  }));
   $$('#info [data-da]').forEach(b => b.addEventListener('click', () => {
     const r = E.diploAction(state, sel.id, b.dataset.da);
     toast(esc(r.msg), r.ok && r.accepted !== false ? 'good' : 'bad');
     renderAll(); save();
   }));
+}
+
+function militaryCard(c) {
+  const head = E.isGovHead(state);
+  const w = W.atWar(state, c.id);
+  const b = W.balance(state, c.id);
+  const share = b.ours / (b.ours + b.theirs) * 100;
+  let html = `<div class="card"><h3>Askerî denge</h3>
+    <div class="row small" style="justify-content:space-between"><span>Biz <b class="mono">${fmt(b.ours, 0)}</b></span><span class="muted">${b.near ? 'Ortak sınır' : 'Uzak cephe: güç yansıtma zor'}</span><span><b class="mono">${fmt(b.theirs, 0)}</b> ${esc(c.name)}</span></div>
+    <div class="balance"><i style="width:${share}%"></i><b style="left:50%"></b></div>`;
+  if (w) {
+    const fpos = (w.front + 100) / 2;
+    html += `<div class="war-box"><div class="mono small" style="letter-spacing:.1em;color:var(--red)">SAVAŞ HALİ · ${esc(fmtDate(w.t0)).toUpperCase()}'DEN BERİ</div>
+      <div class="small">Cephe hattı</div><div class="front"><i style="left:${fpos}%"></i><span class="l">Geri çekilme</span><span class="r">Zafer</span></div>
+      <div class="stat-grid" style="margin-top:6px"><div class="stat"><b>%${fmt(w.occ, 0)}</b><span>İşgal edilen toprak</span></div><div class="stat"><b>${fmtInt(w.ourLoss)}</b><span>Kayıplarımız</span></div><div class="stat"><b>${fmt(w.weary, 0)}</b><span>Savaş yorgunluğu</span></div><div class="stat"><b>${fmt(state.military.morale, 0)}</b><span>Ordu morali</span></div></div>
+      ${head ? `<div class="row" style="margin-top:6px"><button class="btn sm ${w.stance === 'attack' ? 'primary' : ''}" data-stance="attack">Taarruz</button><button class="btn sm ${w.stance === 'hold' ? 'primary' : ''}" data-stance="hold">Savunma hattı</button></div>
+      <div class="small" style="margin-top:8px"><b>Barış şartları</b> <span class="muted">(kabul olasılığı)</span></div>
+      <div class="col" style="gap:5px">${Object.entries(W.TERMS).map(([id, t]) => { const p = W.peaceOdds(state, w, id); return `<button class="btn sm" style="justify-content:space-between" data-peace="${id}" ${p <= 0 ? 'disabled' : ''} title="${esc(t.desc)}"><span>${esc(t.name)}</span><span class="mono">%${fmt(p * 100, 0)}</span></button>`; }).join('')}</div>` : '<div class="note">Harekâtı hükümet yönetiyor.</div>'}</div>`;
+  } else if (head) {
+    const cb = W.casusBelli(state, c.id);
+    html += `<div class="col" style="gap:6px;margin-top:8px">
+      <button class="btn sm" style="justify-content:space-between" data-mil="drill"><span class="row" style="gap:7px">${ic('shield', 14)}Sınırda tatbikat / gözdağı</span><span class="mono">6 SRM</span></button>
+      <button class="btn sm" style="justify-content:space-between" data-mil="ultimatum" ${(state.relations[c.id] ?? 0) > 10 ? 'disabled' : ''}><span class="row" style="gap:7px">${ic('warn', 14)}Ültimatom ver</span><span class="mono">12 SRM</span></button>
+      <button class="btn sm danger" style="justify-content:space-between" data-mil="war"><span class="row" style="gap:7px">${ic('target', 14)}Savaş tezkeresi (meclis oyu)</span><span class="mono">25 SRM</span></button></div>
+      <div class="note ${cb ? '' : 'red'}">${cb ? 'Savaş gerekçesi (casus belli) mevcut.' : 'Savaş gerekçesi yok: meclis desteği zayıf olur, dünya sert tepki verir ve yaptırım riski iki katına çıkar.'}</div>`;
+  }
+  return html + '</div>';
+}
+function militaryAction(c, kind) {
+  let r;
+  if (kind === 'drill') r = W.drill(state, c);
+  else if (kind === 'ultimatum') r = W.ultimatum(state, c);
+  else {
+    const bill = W.warBill(state, c);
+    const v = E.voteBill(state, bill);
+    ui.modalLocked = false;
+    openModal(`${mhead('Gizli · Millî Güvenlik', esc(bill.title))}<div class="content">
+      <p class="small">Tezkere meclis oyuna sunulacak. Tahmini oylama: <b class="${v.passed ? 'good' : 'bad'}">${v.yes} evet / ${v.no} hayır — ${v.passed ? 'GEÇER' : 'GEÇMEZ'}</b></p>
+      <table class="t">${v.detail.map(d => `<tr><td>${esc(P(d.party).short)}</td><td>${d.seats}</td><td class="vote-${d.vote}">${({ yes: 'Evet', no: 'Hayır', abst: 'Çekimser' })[d.vote]}</td></tr>`).join('')}</table>
+      <div class="note red">Savaş; ekonomiyi, bütçeyi ve dış ilişkileri ağır biçimde etkiler. Uzayan savaş yorgunluk yaratır; yenilgi hükümeti düşürebilir.</div></div>
+      <footer><button class="btn" id="wNo">Vazgeç</button><button class="btn danger" id="wYes">Tezkereyi sun</button></footer>`);
+    $('#wNo').addEventListener('click', closeModal);
+    $('#wYes').addEventListener('click', () => { closeModal(); const res = W.declareWar(state, c); toast(esc(res.msg), res.ok ? 'bad' : ''); save(); renderAll(); });
+    return;
+  }
+  toast(esc(r.msg), r.ok && r.accepted !== false ? 'good' : 'bad');
+  save(); renderAll();
 }
 
 // ───────────────────────── paneller ─────────────────────────
@@ -367,12 +447,13 @@ const PANELS = {
     const p = me();
     return {
       title: 'Eylemler',
-      html: `<div>${fmtDate(state.t)} için <b>${esc(p.short)}</b> eylemlerini gönderin. Eylemleriniz dünyanın nasıl tepki vereceğini etkiler.${E.monthsToElection(state) <= 3 ? ' <span class="tag kampanya">Kampanya dönemi: etkiler artırıldı</span>' : ''}</div>
+      html: `<div>${fmtDate(state.t)} için <b>${esc(p.short)}</b> eylemlerini planlayın. Her eylem yetkinize, kaynaklarınıza ve şansa bağlıdır; her şey istediğiniz gibi gitmez.${E.monthsToElection(state) <= 3 ? ' <span class="tag kampanya">Kampanya dönemi: etkiler artırıldı</span>' : ''}</div>
+        <div class="cap-line"><span>Bu ay eylem hakkı</span><b>${state.pendingActions.length} / ${R.actionCapacity(state)}</b><span class="muted small">${R.D(state).name} · kasa ${fmtInt(state.funds)} · sermaye ${Math.round(state.pc)}</span></div>
         <button class="ideas-btn" id="ideasBtn">${ic('bulb', 16)} Eylem fikirleri yardımı</button>
         <div id="ideas" class="col"></div>
-        <div class="col" id="queue">${state.pendingActions.map((a, i) => `<div class="action-q"><span class="no">${i + 1}.</span><span>${esc(a)}</span><button class="close" data-rm="${i}" title="Kaldır">${ic('x', 14)}</button></div>`).join('') || '<div class="note">Bu ay için henüz eylem yok. Örn: "İzmir\'de emeklilerle buluşma ve miting", "Gençlere yönelik barınma programı açıkla", "DEM Parti ile görüşme".</div>'}</div>
-        ${state.actionLog.length ? `<div class="card"><h3>Eylem defteri</h3>${state.actionLog.slice(-8).reverse().map(a => `<div class="small" style="padding:6px 0;border-bottom:1px dotted var(--rule)"><span class="mono muted" style="font-size:10.5px">${fmtDate(a.t).toUpperCase()}</span><div>${esc(a.text)}</div>${a.outcome ? `<div class="muted" style="font-style:italic">— ${esc(a.outcome)}</div>` : ''}</div>`).join('')}</div>` : ''}
-        <div class="mono muted" style="font-size:10.5px">${AI.aiEnabled() ? 'Yapay zekâ modu: eylemleriniz serbest metinle yorumlanır.' : 'Çevrimdışı mod: anahtar kelimelerle yorumlanır (miting, reklam, bağış, program, il adları…). Ayarlar\'dan Claude bağlayın.'}</div>`,
+        <div class="col" id="queue">${state.pendingActions.map((a, i) => actionPreview(a, i)).join('') || '<div class="note">Bu ay için henüz eylem yok. Örn: "İzmir\'de emeklilerle buluşma ve miting", "Gençlere yönelik barınma programı açıkla", "DEM Parti ile ittifak görüşmesi".</div>'}</div>
+        ${state.actionLog.length ? `<div class="card"><h3>Eylem defteri</h3>${state.actionLog.slice(-8).reverse().map(a => `<div class="small" style="padding:6px 0;border-bottom:1px dotted var(--rule)"><div class="row" style="justify-content:space-between"><span class="mono muted" style="font-size:10.5px">${fmtDate(a.t).toUpperCase()}</span>${a.tier ? stamp(a.tier, true) : ''}</div><div>${esc(a.text)}</div>${a.outcome ? `<div class="muted" style="font-style:italic">— ${esc(a.outcome)}</div>` : ''}</div>`).join('')}</div>` : ''}
+        <div class="mono muted" style="font-size:10.5px">${AI.aiEnabled() ? 'Yapay zekâ modu: eylemleriniz serbest metinle yorumlanır; yetki ve zorluğu oyun yöneticisi belirler, sonucu zar.' : 'Çevrimdışı mod: anahtar kelimelerle yorumlanır (miting, reklam, bağış, program, il adları…). Ayarlar\'dan DeepSeek bağlayın.'}</div>`,
       footer: `<div class="composer"><textarea id="actInput" rows="2" placeholder="Eyleminizi girin…"></textarea><button class="send" id="actSend" title="Ekle">${ic('right', 20)}</button></div>`,
       after() {
         const send = () => { const v = $('#actInput').value.trim(); if (v) { addAction(v); } };
@@ -396,7 +477,7 @@ const PANELS = {
     for (const c of state.chats) (groups[c.t] = groups[c.t] || []).push(c);
     const html = Object.keys(groups).sort((a, b) => b - a).map(t => `<div class="date-sep">${fmtDate(+t)}</div>` + groups[t].map(c => {
       const last = c.messages[c.messages.length - 1];
-      const icons = c.kind === 'country' ? badge({ lang: 'tr', title: E.foreignLeader(state, c.with[0]), text: state.countryInfo[c.with[0]]?.name, color: hashColor(c.with[0]), size: 40, cls: 'face' }) : c.with.slice(0, 2).map(id => leaderPhoto(state, P(id), 40)).join('');
+      const icons = c.kind === 'country' ? `<span class="flag-stack">${badge({ lang: 'tr', title: E.foreignLeader(state, c.with[0]), text: state.countryInfo[c.with[0]]?.name, color: hashColor(c.with[0]), size: 40, cls: 'face' })}${flagOf(c.with[0], 22)}</span>` : c.with.slice(0, 2).map(id => leaderPhoto(state, P(id), 40)).join('');
       return `<div class="list-item" data-chat="${c.id}"><div class="row" style="gap:-8px">${icons}</div><div class="grow"><div class="ttl">${esc(c.title)}</div><div class="sub">${esc((last?.text || '').slice(0, 90))}</div></div><button class="close" data-del="${c.id}" title="Sil">${ic('trash', 15)}</button></div>`;
     }).join('')).join('');
     return {
@@ -438,7 +519,7 @@ const PANELS = {
           $('#polCost').textContent = `Maliyet: ${cost} sermaye`; $('#polApply').disabled = cost === 0 || cost > state.pc;
         }));
         $('#polApply')?.addEventListener('click', () => {
-          for (const [k, v] of Object.entries(changes)) { const r = E.setPolicy(state, k, v); if (!r.ok) toast(esc(r.msg), 'bad'); }
+          for (const [k, v] of Object.entries(changes)) { const from = state.policy[k]; const r = E.setPolicy(state, k, v); if (!r.ok) toast(esc(r.msg), 'bad'); else R.onPolicyChange(state, k, from, state.policy[k]); }
           E.addNews(state, { title: `${E.govHeadName(state)} yeni kararlar açıkladı`, body: Object.keys(changes).map(k => `${POLICY[k].name}: ${Math.round(state.policy[k])}`).join(', '), tag: 'ekonomi', party: state.playerId });
           toast('Kararlar yürürlüğe girdi.', 'good'); save(); renderAll();
         });
@@ -588,13 +669,15 @@ const PANELS = {
   diplomacy() {
     const list = Object.entries(state.relations).map(([id, v]) => ({ id, v, c: world.countries.find(x => x.id === id) })).filter(x => x.c && x.c.pop > 200000);
     const friends = list.slice().sort((a, b) => b.v - a.v).slice(0, 8), foes = list.slice().sort((a, b) => a.v - b.v).slice(0, 6);
-    const row = (x) => `<div class="list-item" data-cc="${x.id}"><div class="grow"><div class="ttl">${esc(x.c.name)}</div><div class="sub">${E.foreignLeader(state, x.id) ? esc(E.foreignLeader(state, x.id)) + ' · ' : ''}${fmt(x.c.pop / 1e6, 1)} M</div></div><b style="color:${x.v >= 0 ? 'var(--good)' : 'var(--bad)'}">${signed(x.v, 0)}</b></div>`;
+    const row = (x) => `<div class="list-item" data-cc="${x.id}">${flagOf(x.id, 30)}<div class="grow"><div class="ttl">${esc(x.c.name)}</div><div class="sub">${E.foreignLeader(state, x.id) ? esc(E.foreignLeader(state, x.id)) + ' · ' : ''}${fmt(x.c.pop / 1e6, 1)} M</div></div><b style="color:${x.v >= 0 ? 'var(--good)' : 'var(--bad)'}">${signed(x.v, 0)}</b></div>`;
     return {
       title: 'Diplomasi',
       html: `<div class="muted small">${E.isGovHead(state) ? 'Haritada bir ülkeye dokunarak diplomatik adımlar atın veya liderleriyle görüşün.' : 'Muhalefetteyken yalnızca resmi ziyaret ve görüşme yapabilirsiniz; dış politika hükümetin elinde.'}</div>
+        ${state.wars.length ? `<div class="card"><h3>Savaşlar</h3>${state.wars.map(w => `<div class="list-item" data-cc="${w.c}">${flagOf(w.c, 30)}<div class="grow"><div class="ttl">${esc(state.countryInfo[w.c]?.name)}</div><div class="sub">cephe ${signed(w.front, 0)} · işgal %${fmt(w.occ, 0)} · kayıp ${fmtInt(w.ourLoss)}</div></div>${ic('shield', 16)}</div>`).join('')}</div>` : ''}
+        ${state.annexed.length || state.puppets.length ? `<div class="card"><h3>Topraklar ve nüfuz</h3>${state.annexed.map(a => `<div class="small">İlhak: ${flagOf(a.c, 18)} <b>${esc(state.countryInfo[a.c]?.name)}</b> <span class="muted">(${fmtDate(a.t)})</span></div>`).join('')}${state.puppets.map(a => `<div class="small">Vesayet: ${flagOf(a.c, 18)} <b>${esc(state.countryInfo[a.c]?.name)}</b> <span class="muted">(${fmtDate(a.t)})</span></div>`).join('')}</div>` : ''}
         <input id="dipSearch" placeholder="Ülke ara…">
         <div id="dipResults" class="col"></div>
-        ${state.treaties.length ? `<div class="card"><h3>Anlaşmalar</h3>${state.treaties.map(t => `<div class="small">${ic(TREATY[t.type][0], 13)} ${TREATY[t.type][1]} — ${esc(state.countryInfo[t.c]?.name || t.c)} <span class="muted">(${fmtDate(t.t)})</span></div>`).join('')}</div>` : ''}
+        ${state.treaties.length ? `<div class="card"><h3>Anlaşmalar</h3>${state.treaties.map(t => `<div class="small">${ic(TREATY[t.type][0], 13)} ${TREATY[t.type][1]} — ${flagOf(t.c, 18)} ${esc(state.countryInfo[t.c]?.name || t.c)} <span class="muted">(${fmtDate(t.t)})</span></div>`).join('')}</div>` : ''}
         <div class="card"><h3>En yakın dostlar</h3><div class="col">${friends.map(row).join('')}</div></div>
         <div class="card"><h3>En gergin ilişkiler</h3><div class="col">${foes.map(row).join('')}</div></div>`,
       after() {
@@ -610,13 +693,40 @@ const PANELS = {
     };
   },
 
+  agenda() {
+    const sel = ui.thSel;
+    const all = [...state.threads.slice().sort((a, b) => b.heat - a.heat)];
+    const byId = (id) => state.threads.find(t => t.id === id) || state.threadArchive.find(t => t.id === id);
+    const chain = (t) => { const out = []; let c = t.cause, guard = 0; while (c && guard++ < 6) { out.unshift(c); c = c.type === 'thread' ? byId(c.id)?.cause : null; } return out; };
+    const card = (t, done) => {
+      const ch = chain(t);
+      return `<div class="th-card ${done ? 'done' : ''} ${t.id === sel ? 'sel' : ''}" id="th-${t.id}">
+        <div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="mono muted" style="font-size:10px;letter-spacing:.12em">${done ? `KAPANDI · ${fmtDate(t.endT).toUpperCase()}` : `${esc(R.threadStage(t).toUpperCase())} · ${fmtDate(t.t0).toUpperCase()}'DEN BERİ`}</div><b class="th-title">${esc(t.title)}</b></div>${done ? '' : `<span class="heat-num ${t.heat >= 65 ? 'bad' : ''}">${Math.round(t.heat)}</span>`}</div>
+        ${done ? '' : `<div class="heat"><i style="width:${t.heat}%"></i><span style="left:35%"></span><span style="left:65%"></span></div>`}
+        ${ch.length ? `<div class="chain">${ch.map(c => c.type === 'thread' ? `<a data-goth="${c.id}">${esc(c.label)}</a>` : `<span>${esc(c.label)}</span>`).join(' <b>→</b> ')} <b>→</b> <span class="me">${esc(t.title)}</span></div>` : ''}
+        ${t.summary ? `<div class="small">${esc(t.summary)}</div>` : ''}
+        ${(t.kids || []).length ? `<div class="small muted">Tetiklediği: ${t.kids.map(k => esc(R.threadTitle(state, { kind: k, country: t.country }))).join(', ')}</div>` : ''}
+        ${(t.log || []).length ? `<div class="th-log">${t.log.slice(-4).reverse().map(l => `<div><span class="mono">${fmtDate(l.t)}</span> ${esc(l.text)}</div>`).join('')}</div>` : ''}</div>`;
+    };
+    return {
+      title: 'Gündem',
+      html: `<div class="muted small">Gündem birbirine bağlı süreçlerden oluşur: bir kur şoku hayat pahalılığına, o da grevlere dönüşebilir. Isı 35'i geçince süreç tırmanır, 65'i geçince krize döner. Hükümetteyseniz kararlarınız süreçleri söndürebilir; muhalefetteyseniz onları gündemde tutabilirsiniz.</div>
+        ${all.length ? all.map(t => card(t)).join('') : '<div class="note">Şu an aktif bir gündem süreci yok. Sakin günlerin tadını çıkarın.</div>'}
+        ${state.threadArchive.length ? `<div class="section-t" style="margin-top:6px">Kapanan süreçler</div>${state.threadArchive.slice(0, 6).map(t => card(t, true)).join('')}` : ''}`,
+      after() {
+        $$('[data-goth]').forEach(a => a.addEventListener('click', () => { ui.thSel = a.dataset.goth; showPanel('agenda'); }));
+        if (sel) { $('#th-' + sel)?.scrollIntoView({ block: 'center' }); ui.thSel = null; }
+      },
+    };
+  },
+
   news() {
     const groups = {};
     for (const n of state.news.slice(0, 120)) (groups[n.t] = groups[n.t] || []).push(n);
     return {
       title: 'Gazete',
       kicker: `${state.sc.name} baskısı · ${fmtDate(state.t)}`,
-      html: Object.keys(groups).sort((a, b) => b - a).map(t => `<div class="date-sep">${fmtDate(+t)}</div>` + groups[t].map(n => `<div class="news-item">${n.party && P(n.party) ? partyLogo(state, P(n.party), 34) : `<span class="badge" style="--c:var(--paper2);--s:34px;color:var(--ink);text-shadow:none">${ic(n.tag === 'dünya' ? 'globe' : n.tag === 'ekonomi' ? 'chart' : n.tag === 'toplum' ? 'people' : 'paper', 18)}</span>`}<div class="grow"><span class="tag ${esc(n.tag)}">${esc(n.tag || 'siyaset')}</span><h4>${esc(n.title)}</h4>${n.body ? `<p>${esc(n.body)}</p>` : ''}</div></div>`).join('')).join(''),
+      html: Object.keys(groups).sort((a, b) => b - a).map(t => `<div class="date-sep">${fmtDate(+t)}</div>` + groups[t].map(n => `<div class="news-item">${n.party && P(n.party) ? partyLogo(state, P(n.party), 34) : n.country && iso2Of(n.country) ? `<span class="news-flag">${flagOf(n.country, 34)}</span>` : `<span class="badge" style="--c:var(--paper2);--s:34px;color:var(--ink);text-shadow:none">${ic(n.tag === 'dünya' ? 'globe' : n.tag === 'ekonomi' ? 'chart' : n.tag === 'toplum' ? 'people' : 'paper', 18)}</span>`}<div class="grow"><span class="tag ${esc(n.tag)}">${esc(n.tag || 'siyaset')}</span><h4>${esc(n.title)}</h4>${n.body ? `<p>${esc(n.body)}</p>` : ''}</div></div>`).join('')).join(''),
     };
   },
 };
@@ -630,11 +740,27 @@ function focusCountryOnMap(id) {
 }
 
 function addAction(text) {
-  if (state.pendingActions.length >= 6) return toast('Bir ayda en fazla 6 eylem planlayabilirsiniz.', 'bad');
+  const cap = R.actionCapacity(state);
+  if (state.pendingActions.length >= cap) return toast(`Bu ay en fazla ${cap} eylem yapabilirsiniz (ekip, para ve zaman sınırlı).`, 'bad');
   state.pendingActions.push(text);
   toast('EYLEM EKLENDİ — ' + esc(text.slice(0, 70)));
   renderAll(); if (ui.panel !== 'actions') showPanel('actions');
   setTimeout(() => { const i = $('#actInput'); if (i) i.value = ''; }, 0);
+}
+
+function actionPreview(text, i) {
+  const a = R.analyze(state, text);
+  const auth = { illegal: ['no', 'Hukuk dışı'], none: ['no', 'Yetkiniz yok'], procedure: ['mid', 'Usul gerekli'], parliament: ['mid', 'Meclis oyu gerekir'], partner: ['mid', 'Ortak onayı gerekir'] }[a.authority];
+  const ch = ['illegal', 'none', 'procedure', 'parliament'].includes(a.authority) ? null : R.successChance(a);
+  return `<div class="action-q"><span class="no">${i + 1}.</span><div class="grow"><div>${esc(text)}</div>
+    <div class="adv"><span class="tag">${esc(a.label)}</span>${auth ? `<span class="tag ${auth[0]}">${auth[1]}</span>` : ''}${ch != null ? `<span>Zorluk <b>${R.diffWord(a.diff)}</b> · en az kısmi başarı ~%${ch}${AI.aiEnabled() ? ' (tahmini)' : ''}</span>` : ''}${a.cost.funds ? `<span>kasa −${a.cost.funds}</span>` : ''}${a.cost.pc ? `<span>sermaye −${a.cost.pc}</span>` : ''}</div>
+    ${a.note ? `<div class="adv-note">${esc(a.note)}</div>` : ''}
+    ${a.mods.length ? `<div class="adv-mods">${a.mods.map(m => `<span class="${m.v > 0 ? 'good' : 'bad'}">${esc(m.why)} ${m.v > 0 ? '+' : ''}${m.v}</span>`).join('')}</div>` : ''}</div>
+    <button class="close" data-rm="${i}" title="Kaldır">${ic('x', 14)}</button></div>`;
+}
+function stamp(tier, sm = false) {
+  const T = R.TIERS[tier] || R.TIERS.fail;
+  return `<span class="stamp ${T.stamp}${sm ? ' sm' : ''}">${esc(T.label)}</span>`;
 }
 
 // ───────────────────────── kanunlar ─────────────────────────
@@ -685,7 +811,7 @@ function newChatModal() {
   $$('[data-np]').forEach(b => b.addEventListener('click', () => { const id = b.dataset.np; if (picked.has(id)) picked.delete(id); else picked.add(id); b.classList.toggle('on'); }));
   $('#startParty').addEventListener('click', () => { if (!picked.size) return toast('En az bir parti seçin.', 'bad'); closeModal(); startChat('party', [...picked]); });
   const render = (q = '') => {
-    $('#ncList').innerHTML = countries.filter(c => !q || c.name.toLowerCase().includes(q) || c.en.toLowerCase().includes(q)).slice(0, 30).map(c => `<div class="list-item" data-nc="${c.id}"><div class="grow"><div class="ttl">${esc(c.name)}</div><div class="sub">${esc(E.foreignLeader(state, c.id) || '')}</div></div><b style="color:${(state.relations[c.id] ?? 0) >= 0 ? 'var(--good)' : 'var(--bad)'}">${signed(state.relations[c.id] ?? 0, 0)}</b></div>`).join('');
+    $('#ncList').innerHTML = countries.filter(c => !q || c.name.toLowerCase().includes(q) || c.en.toLowerCase().includes(q)).slice(0, 30).map(c => `<div class="list-item" data-nc="${c.id}">${flagOf(c.id, 30)}<div class="grow"><div class="ttl">${esc(c.name)}</div><div class="sub">${esc(E.foreignLeader(state, c.id) || '')}</div></div><b style="color:${(state.relations[c.id] ?? 0) >= 0 ? 'var(--good)' : 'var(--bad)'}">${signed(state.relations[c.id] ?? 0, 0)}</b></div>`).join('');
     $$('[data-nc]').forEach(li => li.addEventListener('click', () => { closeModal(); startChat('country', [li.dataset.nc]); }));
   };
   render();
@@ -702,7 +828,7 @@ function chatView() {
   const c = state.chats.find(x => x.id === ui.chatId);
   if (!c) { ui.chatId = null; return PANELS.chats(); }
   const speakerBadge = (name) => {
-    if (c.kind === 'country') return badge({ lang: 'tr', title: E.foreignLeader(state, c.with[0]), text: name, color: hashColor(c.with[0]), size: 20, cls: 'face' });
+    if (c.kind === 'country') return flagOf(c.with[0], 22) + badge({ lang: 'tr', title: E.foreignLeader(state, c.with[0]), text: name, color: hashColor(c.with[0]), size: 20, cls: 'face' });
     const p = state.parties.find(p => p.leader.includes(name) || p.short === name); return p ? leaderPhoto(state, p, 20) : '';
   };
   const speakerColor = (name) => c.kind === 'country' ? 'var(--ink2)' : (state.parties.find(p => p.leader.includes(name) || p.short === name)?.color || 'var(--ink)');
@@ -769,45 +895,112 @@ function applyAgreement(c, ag) {
 }
 
 // ───────────────────────── tur akışı ─────────────────────────
+function makeBillFromAction(text) {
+  if (state.pc < 8) return null;
+  state.pc -= 8;
+  const b = offlineBill(text);
+  b.id = (b.id || 'b') + '-' + state.t + '-' + Math.random().toString(36).slice(2, 5);
+  b.sponsor = state.playerId; b.t = state.t; b.status = 'pending';
+  state.bills.unshift(b);
+  E.addNews(state, { title: `${me().short} Meclis'e teklif sundu: "${b.title}"`, body: b.desc || '', tag: 'siyaset', party: state.playerId });
+  return b;
+}
+
 async function nextMonth() {
-  if (ui.busy || !state) return;
+  if (ui.busy || !state || state.gameOver) return;
   if (state.dilemma) return showDilemma();
+  if (state.challenge && state.t >= state.challenge.due) return showChallenge();
   ui.busy = true;
   const btn = $('#nextBtn'); btn.disabled = true; btn.innerHTML = '<span class="spinner"></span><small>DÜNYA TEPKİ VERİYOR</small>';
   const actions = [...state.pendingActions];
-  let fx = null, outcomes = [];
+  const rng = E.rngFor(state, 5);
+  const rep = R.newReport(state);
+  const plan = R.prepareActions(state, actions, rng);
+  let fx = null;
   try {
-    if (AI.aiEnabled()) {
-      fx = await AI.aiTurn(state, actions);
-      outcomes = (fx.actionResults || []).map(r => r.outcome);
-      if (fx.summary) toast(esc(fx.summary), '');
-    }
+    if (AI.aiEnabled()) fx = await AI.aiTurn(state, actions, plan);
   } catch (e) {
     console.error(e);
     toast('Yapay zekâ turu işlenemedi (' + esc(e.message || e) + '). Çevrimdışı motor kullanıldı.', 'bad');
     fx = null;
   }
-  if (!fx) {
-    const rng = E.rngFor(state, 5);
-    const res = E.offlineResolveActions(state, actions, rng);
-    outcomes = res.map(r => `${r.note}: anket ${signed(r.delta, 2)}${r.funds ? `, kasa ${signed(r.funds, 0)}` : ''}`);
-    fx = E.offlineWorldEvents(state, rng);
-  }
-  actions.forEach((a, i) => state.actionLog.push({ t: state.t, text: a, outcome: outcomes[i] || '' }));
-  if (state.actionLog.length > 80) state.actionLog.splice(0, state.actionLog.length - 80);
-  // oyuncu tekliflerinin oylanması
+  const aiMode = !!fx;
+  R.finalizeActions(state, plan, fx?.actionResults || null, rng, rep, { makeBill: makeBillFromAction });
+  if (!fx) fx = E.offlineWorldEvents(state, rng);
+  R.applyThreadFx(state, fx, rep);
+  if (fx.summary) rep.summary = fx.summary;
+  // meclis oylamaları
   for (const b of state.bills.filter(b => b.status === 'pending')) {
     const r = E.voteBill(state, b); b.votes = r; b.status = r.passed ? 'passed' : 'failed';
-    if (r.passed) { E.applyBill(state, b); E.applyPollDelta(state, state.playerId, 0.3 + (b.popularity || 0) * 0.05); }
+    if (r.passed) { E.applyBill(state, b); E.applyPollDelta(state, state.playerId, 0.3 + (b.popularity || 0) * 0.05); state.cred = clamp(state.cred + 2, 0, 100); R.courtReview(state, b); }
     else E.applyPollDelta(state, state.playerId, Math.max(0, (b.popularity || 0) * 0.03));
     E.addNews(state, { title: `"${b.title}" ${r.passed ? 'kabul edildi' : 'reddedildi'}`, body: `${state.sc.system.legislature}: ${r.yes} evet, ${r.no} hayır, ${r.abst} çekimser.${r.senate ? ` Senato: ${r.senate.yes}–${r.senate.no}.` : ''}`, tag: 'siyaset', party: b.sponsor });
-    toast(`${r.passed ? 'KABUL' : 'RET'} — ${esc(b.title)}: ${r.yes}–${r.no}`, r.passed ? 'good' : 'bad');
+    rep.notes.push(`Meclis: "${b.title}" ${r.passed ? 'kabul edildi' : 'reddedildi'} (${r.yes}–${r.no}).`);
   }
-  const { electionDue } = E.advanceMonth(state, fx);
+  const { electionDue } = E.advanceMonth(state, fx, (r2) => R.monthEnd(state, r2, rep));
+  R.closeReport(state, rep);
+  rep.ai = aiMode;
   ui.busy = false; btn.disabled = false; btn.innerHTML = 'Sonraki ay<small>AYI KAPAT</small>';
   save(); renderAll();
   if (electionDue) return electionNight();
-  if (state.dilemma) showDilemma();
+  showReport(rep);
+}
+
+function showReport(rep) {
+  const sumBy = Object.entries(rep.pollBy).filter(([, v]) => Math.abs(v) >= 0.01).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  const dd = (a, b, d = 0) => `<b class="${b - a >= 0 ? 'good' : 'bad'}">${signed(b - a, d)}</b>`;
+  const thIcon = { new: 'plus', up: 'warn', down: 'check', end: 'check' };
+  const thLbl = { new: 'Yeni süreç', up: 'Tırmandı', down: 'Yatıştı', end: 'Kapandı' };
+  ui.modalLocked = true;
+  openModal(`${mhead(`Ay sonu raporu · ${fmtDate(rep.t)}`, 'Kabine dosyası', `<div class="rep-kpis"><span>Anket ${fmt(rep.poll0)} → <b>${fmt(rep.poll1)}</b> (${dd(rep.poll0, rep.poll1, 2)})</span><span>Onay ${dd(rep.appr0, rep.appr1, 1)}</span><span>Birlik ${dd(rep.unity0, rep.unity1)}</span><span>İnandırıcılık ${dd(rep.cred0, rep.cred1)}</span><span>Piyasa ${dd(rep.market0, rep.market1)}</span><span>Kasa ${dd(rep.funds0, rep.funds1)}</span></div>`)}
+  <div class="content">
+    ${rep.summary ? `<p class="lede">${esc(rep.summary)}</p>` : ''}
+    ${rep.actions.length ? `<div class="card"><h3>Eylemlerin sonucu</h3>${rep.actions.map(a => `<div class="res-row">
+      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px"><b class="grow">${esc(a.text)}</b>${stamp(a.tier)}</div>
+      <div class="small">${esc(a.outcome || '')}</div>
+      ${['denied', 'referred'].includes(a.tier) ? '' : `<div class="dice"><span class="die">${a.roll}</span><span>zar</span>${a.mods.map(m => `<span class="${m.v > 0 ? 'good' : 'bad'}" title="${esc(m.why)}">${m.v > 0 ? '+' : ''}${m.v}</span>`).join('')}<span>= <b>${a.score}</b></span><span class="muted">zorluk ${a.diff}</span>${a.pollEff ? `<span class="${a.pollEff > 0 ? 'good' : 'bad'}">anket ${signed(a.pollEff, 2)}${a.pollEff > 0 ? ' (bir kısmı gelecek ay)' : ''}</span>` : ''}${a.funds ? `<span>kasa ${signed(a.funds, 0)}</span>` : ''}</div>
+      ${a.mods.length ? `<div class="adv-mods">${a.mods.map(m => `<span class="${m.v > 0 ? 'good' : 'bad'}">${esc(m.why)} ${m.v > 0 ? '+' : ''}${m.v}</span>`).join('')}</div>` : ''}`}</div>`).join('')}</div>` : ''}
+    ${rep.threads.length ? `<div class="card"><h3>Gündem gelişmeleri</h3>${rep.threads.map(t => `<div class="row small th-ev" data-goth="${t.id}">${ic(thIcon[t.what], 14)}<span class="tag ${t.what === 'up' || t.what === 'new' ? 'no' : ''}">${thLbl[t.what]}</span><b>${esc(t.title)}</b>${t.cause ? `<span class="muted">← ${esc(t.cause)}</span>` : ''}</div>`).join('')}</div>` : ''}
+    ${rep.wars.length ? `<div class="card"><h3>Cephe</h3>${rep.wars.map(w => `<div class="small"><b>${esc(w.name)}</b>: cephe ${w.d >= 0 ? 'ilerledi' : 'geriledi'} (${signed(w.d, 0)}), hat ${signed(w.front, 0)}, işgal %${fmt(w.occ, 0)}, bu ayki kayıp ${fmtInt(w.cas)}</div>`).join('')}</div>` : ''}
+    <div class="card"><h3>Anket değişiminin nedenleri</h3>${sumBy.map(([k, v]) => `<div class="row small" style="justify-content:space-between;padding:3px 0;border-bottom:1px dotted var(--rule)"><span>${esc(k)}</span><b class="${v >= 0 ? 'good' : 'bad'}">${signed(v, 2)}</b></div>`).join('') || '<div class="muted small">Belirgin bir değişim yok.</div>'}</div>
+    ${rep.notes.length || rep.upkeep ? `<div class="card"><h3>Notlar</h3>${rep.notes.map(n => `<div class="small">• ${esc(n)}</div>`).join('')}${rep.upkeep ? `<div class="small">• Teşkilat gideri: −${rep.upkeep} kasa</div>` : ''}</div>` : ''}
+  </div><footer><button class="btn" id="repAgenda">${ic('scroll', 15)} Gündem</button><button class="btn primary" id="repOk">Devam ${ic('right', 15)}</button></footer>`, { wide: true });
+  const done = () => {
+    ui.modalLocked = false; closeModal();
+    if (state.challenge && state.t >= state.challenge.due) return showChallenge();
+    if (state.dilemma) showDilemma();
+  };
+  $('#repOk').addEventListener('click', done);
+  $('#repAgenda').addEventListener('click', () => { done(); if (!$('#modal').classList.contains('hidden')) return; showPanel('agenda'); });
+  $$('#modal [data-goth]').forEach(el => el.addEventListener('click', () => { ui.thSel = el.dataset.goth; done(); showPanel('agenda'); }));
+}
+
+function showChallenge() {
+  const odds = R.challengeOdds(state);
+  ui.modalLocked = true;
+  openModal(`${mhead('Olağanüstü kurultay · son çağrı', `${esc(me().short)}'de liderlik krizi`)}<div class="content">
+    <p style="font-size:15px;line-height:1.55;margin:0">Parti içindeki muhalif kanat delegelerin imzasını topladı ve genel başkanlığınızı sorguluyor. Parti birliği <b>${Math.round(state.unity)}/100</b>. Bu kriz ya güçlenerek atlatılır ya da koltuğa mal olur.</p>
+    <div class="col">
+      <button class="btn" data-ch="kurultay" style="text-align:left"><b>Kurultaya git, delegelerle yüzleş</b><br><span class="small muted">Kazanma olasılığı ~%${fmt(odds * 100, 0)}. ${R.D(state).gameOver ? 'Kaybederseniz genel başkanlık ve oyun biter.' : 'Kaybederseniz ağır yara alırsınız.'}</span></button>
+      <button class="btn" data-ch="uzlas" style="text-align:left" ${state.pc < 25 ? 'disabled' : ''}><b>Muhaliflerle uzlaş, yönetimde yer ver</b><br><span class="small muted">25 sermaye. Birlik artar, inandırıcılık biraz düşer.</span></button>
+      <button class="btn" data-ch="disiplin" style="text-align:left"><b>Muhalifleri disipline sevk et</b><br><span class="small muted">Kriz bastırılır ama parti bölünebilir (~%30).</span></button>
+    </div></div>`);
+  $$('[data-ch]').forEach(b => b.addEventListener('click', () => {
+    const r = R.resolveChallenge(state, b.dataset.ch);
+    ui.modalLocked = false; closeModal(); save(); renderAll();
+    if (r.over) return gameOverScreen();
+    toast(r.win ? 'Liderlik krizi atlatıldı.' : 'Kurultay ağır geçti; koltuğunuzu zorlukla korudunuz.', r.win ? 'good' : 'bad');
+  }));
+}
+
+function gameOverScreen() {
+  const p = me();
+  ui.modalLocked = true;
+  openModal(`<div class="masthead"><div class="top"><span>Özel baskı</span><span>${fmtDate(state.t)}</span><span>Son sayı</span></div><h1 style="font-size:44px">GENEL BAŞKAN DÜŞTÜ</h1><div class="sub">${esc(state.gameOver.reason)}</div></div>
+    <div class="content"><div class="stat-grid"><div class="stat"><b>${state.t - state.t0}</b><span>Ay görevde</span></div><div class="stat"><b>%${fmt(p.poll)}</b><span>Son anket</span></div><div class="stat"><b>${p.seats}</b><span>Sandalye</span></div><div class="stat"><b>${state.elections.length}</b><span>Seçim</span></div></div>
+    <p class="muted small">Gerçekçi zorlukta parti liderliğini kaybetmek oyunu bitirir. Kolay zorlukta oyun devam eder.</p></div>
+    <footer><button class="btn primary" id="goNew">Yeni oyun</button></footer>`, { wide: true });
+  $('#goNew').addEventListener('click', () => { localStorage.removeItem(SAVE_KEY); location.reload(); });
 }
 
 function showDilemma() {
@@ -815,11 +1008,17 @@ function showDilemma() {
   ui.modalLocked = true;
   openModal(`${mhead('Acil durum · karar bekleniyor', esc(d.title))}<div class="content"><p style="font-size:15.5px;line-height:1.55;margin:0">${esc(d.description)}</p>
     <div class="col">${d.options.map((o, i) => `<button class="btn" data-opt="${i}" style="text-align:left">${esc(o.label)}</button>`).join('')}</div></div>`);
-  $$('[data-opt]').forEach(b => b.addEventListener('click', () => { ui.modalLocked = false; E.applyDilemmaOption(state, d.options[+b.dataset.opt]); closeModal(); save(); renderAll(); }));
+  $$('[data-opt]').forEach(b => b.addEventListener('click', () => {
+    ui.modalLocked = false;
+    const o = d.options[+b.dataset.opt];
+    if (o.effects?.call) W.callFx(state, o.effects.call);
+    E.applyDilemmaOption(state, o); closeModal(); save(); renderAll();
+  }));
 }
 
 // ───────────────────────── seçim gecesi ─────────────────────────
 function electionNight() {
+  ui.prevShare = state.elections[0]?.national?.[state.playerId] ?? state.startPoll;
   const prevSeats = Object.fromEntries(state.parties.map(p => [p.id, p.seats]));
   const prevPoll = Object.fromEntries(state.parties.map(p => [p.id, p.poll]));
   const res = E.runElection(state);
@@ -860,6 +1059,7 @@ function finishElection() {
   for (const o of OCCUPATIONS) state.sc.sat[o.id] = state.sat.occ[o.id];
   state.score0 = Object.fromEntries(state.parties.map(p => [p.id, 0]));
   state.flags = Object.fromEntries(Object.entries(state.flags).filter(([k]) => !k.startsWith('pledge_')));
+  R.afterElection(state, ui.prevShare);
   save(); renderAll();
   toast(E.isGovHead(state) ? `TEBRİKLER — artık ${esc(state.sc.system.headTitle)} sizsiniz.` : E.inGov(state) ? 'Hükümet ortağısınız.' : 'Muhalefettesiniz. Yeni dönem başladı.', E.inGov(state) ? 'good' : '');
 }
@@ -973,7 +1173,7 @@ function menuModal() {
   });
   $('#mImport').addEventListener('change', async (e) => {
     const f = e.target.files[0]; if (!f) return;
-    try { const s = JSON.parse(await f.text()); if (s.v !== E.SAVE_VERSION) throw new Error('Sürüm uyumsuz'); closeModal(); ui.sel = null; ui.panel = null; await loadGame(s); toast('Oyun yüklendi.', 'good'); }
+    try { const s = JSON.parse(await f.text()); if (!(s.v >= 3 && s.v <= E.SAVE_VERSION)) throw new Error('Sürüm uyumsuz'); closeModal(); ui.sel = null; ui.panel = null; await loadGame(s); toast('Oyun yüklendi.', 'good'); }
     catch (err) { toast('Kayıt okunamadı: ' + esc(err.message), 'bad'); }
   });
   $('#mNew').addEventListener('click', () => { if (confirm('Mevcut oyun silinsin mi?')) { localStorage.removeItem(SAVE_KEY); location.reload(); } });
@@ -982,16 +1182,17 @@ function menuModal() {
 function settingsModal() {
   const s = AI.getSettings();
   openModal(`${mhead('Ayarlar', 'Yapay zekâ')}<div class="content">
-    <p class="small">Kürsü, eylemlerinizi yorumlamak, diğer partileri ve dünya liderlerini canlandırmak için <b>Claude</b> kullanır. Kendi Anthropic API anahtarınızı girin (console.anthropic.com, API Keys bölümü). Anahtar yalnızca bu tarayıcıda saklanır ve doğrudan Anthropic'e gönderilir.</p>
-    <label class="col small">API anahtarı<input id="sKey" type="password" value="${esc(s.apiKey)}" placeholder="sk-ant-…" autocomplete="off"></label>
+    <p class="small">Kürsü, eylemlerinizi yorumlamak, diğer partileri ve dünya liderlerini canlandırmak için <b>DeepSeek</b> kullanır. Kendi DeepSeek API anahtarınızı girin (platform.deepseek.com, API Keys bölümü). Anahtar yalnızca bu tarayıcıda saklanır ve doğrudan DeepSeek'e gönderilir.</p>
+    <label class="col small">DeepSeek API anahtarı<input id="sKey" type="password" value="${esc(s.apiKey)}" placeholder="sk-…" autocomplete="off"></label>
     <label class="col small">Model<select id="sModel">${AI.MODELS.map(m => `<option value="${m.id}" ${s.model === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
-    <label class="col small">Düşünme düzeyi (effort)<select id="sEffort">${['low', 'medium', 'high'].map(e => `<option value="${e}" ${s.effort === e ? 'selected' : ''}>${({ low: 'Düşük (hızlı)', medium: 'Orta (önerilen)', high: 'Yüksek (yavaş, ayrıntılı)' })[e]}</option>`).join('')}</select></label>
+    <label class="col small">Düşünme düzeyi<select id="sEffort">${AI.EFFORTS.map(([v, l]) => `<option value="${v}" ${s.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="col small">API adresi<input id="sBase" type="text" value="${esc(s.baseUrl)}" placeholder="https://api.deepseek.com" autocomplete="off"></label>
     <label class="row small"><input type="checkbox" id="sEnabled" ${s.enabled ? 'checked' : ''}> Yapay zekâyı kullan (kapalıyken çevrimdışı motor çalışır)</label>
-    <p class="muted small">Not: Opus ve Sonnet modellerinde, model bir isteği reddederse yanıt sunucu tarafında otomatik olarak yedek modelle yeniden üretilir.</p>
+    <p class="muted small">Tarayıcı DeepSeek'e doğrudan bağlanamazsa (CORS), API adresine kendi proxy adresinizi yazabilirsiniz. Düşünme düzeyi yükseldikçe yanıtlar daha tutarlı ama daha yavaş olur.</p>
   </div><footer><button class="btn" id="sCancel">İptal</button><button class="btn primary" id="sSave">Kaydet</button></footer>`);
   $('#sCancel').addEventListener('click', closeModal);
   $('#sSave').addEventListener('click', () => {
-    AI.saveSettings({ apiKey: $('#sKey').value.trim(), model: $('#sModel').value, effort: $('#sEffort').value, enabled: $('#sEnabled').checked });
+    AI.saveSettings({ apiKey: $('#sKey').value.trim(), model: $('#sModel').value, effort: $('#sEffort').value, baseUrl: $('#sBase').value.trim() || 'https://api.deepseek.com', enabled: $('#sEnabled').checked });
     closeModal(); toast(AI.aiEnabled() ? 'Yapay zekâ etkin.' : 'Çevrimdışı mod.', 'good'); if (ui.panel) showPanel(ui.panel, true);
   });
 }

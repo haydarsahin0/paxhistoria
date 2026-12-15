@@ -1,3 +1,4 @@
+import { FLAGS } from '../data/flags.js';
 // Kürsü ikon seti — 24×24, çizgi tabanlı, currentColor
 const P = {
   flag: 'M5 21V4M5 4h11l-2 4 2 4H5',
@@ -61,4 +62,5 @@ export function ic(name, size = 18, cls = '') {
 }
 // Kürsü amblemi: kürsü + defne
 export const EMBLEM = `<svg class="emblem" viewBox="0 0 48 48" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 16h20l-3 6H17z"/><path d="M18 22l2 16h8l2-16"/><path d="M14 40h20"/><path d="M24 12V8"/><circle cx="24" cy="7" r="1.6" fill="currentColor"/><path d="M8 30c0-8 3-14 8-18M40 30c0-8-3-14-8-18" stroke-width="1.5"/><path d="M9 25l-3-2M9 20l-3-3M11 16l-2-4M39 25l3-2M39 20l3-3M37 16l2-4" stroke-width="1.5"/></g></svg>`;
-export const flagImg = (iso2, w = 40) => iso2 && iso2 !== '-99' ? `<img class="flag-img" src="https://flagcdn.com/w80/${iso2.toLowerCase()}.png" width="${w}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : '';
+export const flagSrc = (iso2) => (iso2 && FLAGS[iso2.toLowerCase()]) || null;
+export const flagImg = (iso2, w = 40) => { const s = flagSrc(iso2); return s ? `<img class="flag-img" src="${s}" width="${w}" alt="">` : ''; };

@@ -20,11 +20,21 @@ Gerçek partiler ve liderlerle oynanan, yapay zekâ destekli bir siyaset oyunu. 
   Her grubun memnuniyeti politikalara ve ekonomiye göre değişir. Oy dağılımı bu demografiden hesaplanır.
 - **Yönetim:** Hükümetteyken vergi, asgari ücret, sosyal yardım, sağlık, eğitim, savunma ve faiz kararlarını alırsınız. Kanun teklifleri Meclis'te oylanır.
 - **Seçimler ve koalisyonlar:** Seçim gecesi sonuçları gelir. Ardından koalisyon pazarlıkları, ittifaklar ve erken seçim kararları gündeme gelir.
-- **Görüşmeler ve diplomasi:** Parti liderleri ve yabancı liderlerle serbest metinle pazarlık yapabilirsiniz. Ticaret, vize ve savunma anlaşmaları imzalanabilir, yaptırım uygulanabilir.
+- **Görüşmeler ve diplomasi:** Parti liderleri ve yabancı liderlerle serbest metinle pazarlık yapabilirsiniz. Ticaret, vize ve savunma anlaşmaları imzalanabilir, yaptırım uygulanabilir. 180'den fazla ülkenin güncel lideri (Aralık 2026) ve bayrağı oyunda yer alır.
+- **Gerçekçi zorluk:** Her istediğinizi yapamazsınız.
+  - Her eylemin bir yetki kontrolü vardır. Muhalefetteyken valiyi görevden alamazsınız; yasa değişikliği Meclis oyuna gider; hukuk dışı eylemler soruşturma ve anayasal krizle geri teper.
+  - Sonuç bir zarla belirlenir (d100 + parti birliği, inandırıcılık, teşkilat gücü gibi değiştiriciler, zorluğa karşı). Sonuçlar: büyük başarı, başarılı, kısmi, başarısız, ters tepti.
+  - Ayda sınırlı eylem hakkınız vardır. Aynı şeyi tekrarlamanın etkisi azalır. Anket etkileri kısmen bir sonraki aya yayılır.
+  - Zorluk seviyesi parti seçiminde belirlenir: Kolay, Gerçekçi, Zor.
+- **Birbirine bağlı gündem:** Olaylar süreçlere dönüşür. Bir kur şoku hayat pahalılığını, o da grev dalgasını tetikleyebilir. Her sürecin bir ısısı vardır; ısınınca tırmanır, kendiliğinden ya da kararlarınızla söner. Hükümetteyken kritik anlarda ikilemlerle karşılaşırsınız.
+- **Parti içi siyaset:** Parti birliği, inandırıcılık, piyasa güveni ve il il teşkilat gücü takip edilir. Seçim yenilgisi ve dağınıklık olağanüstü kurultaya kadar gidebilir; kaybederseniz oyun biter.
+- **Dış politika ve savaş:** Sınırda tatbikat, ültimatom ve Meclis'ten savaş tezkeresi. Cephe hattı, işgal, kayıplar, savaş yorgunluğu, yaptırımlar ve NATO/KGAÖ ittifak devreye girmesi. Barış şartları: beyaz barış, tazminat, vesayet ya da ilhak. İlhak edilen topraklarda direniş başlayabilir.
 
 ## Yapay zekâ (isteğe bağlı)
 
-Oyun yapay zekâ olmadan da çalışır (çevrimdışı motor). Daha canlı bir deneyim için oyundaki ⚙ **Ayarlar** bölümüne kendi Anthropic API anahtarınızı girin. Anahtarı console.anthropic.com adresindeki API Keys bölümünden alabilirsiniz.
+Oyun yapay zekâ olmadan da çalışır (çevrimdışı motor). Daha canlı bir deneyim için oyundaki ⚙ **Ayarlar** bölümüne kendi **DeepSeek** API anahtarınızı girin. Anahtarı platform.deepseek.com adresindeki API Keys bölümünden alabilirsiniz.
+
+Ayarlardan modeli (DeepSeek V4 Pro veya DeepSeek Flash) ve düşünme düzeyini seçebilirsiniz. Tarayıcı DeepSeek'e doğrudan bağlanamazsa (CORS), "API adresi" alanına OpenAI uyumlu kendi proxy adresinizi yazabilirsiniz.
 
 Yapay zekâ açıkken şunları yapar:
 - eylemlerinizi serbest metinle yorumlar
@@ -32,7 +42,9 @@ Yapay zekâ açıkken şunları yapar:
 - kanun tekliflerinizi değerlendirir
 - yeni ülke senaryoları üretir
 
-Anahtar **yalnızca sizin tarayıcınızda** (localStorage) saklanır ve doğrudan Anthropic API'sine gönderilir. Bu depoya veya başka bir sunucuya gitmez. Model ayarlardan seçilebilir. Kullanım ücretleri API hesabınıza yansır.
+Yapay zekâ oyunun kurallarını aşamaz: eylemin yetki ve zorluğunu yorumlar, ama sonucu zar belirler.
+
+Anahtar **yalnızca sizin tarayıcınızda** (localStorage) saklanır ve doğrudan DeepSeek API'sine (veya yazdığınız proxy adresine) gönderilir. Bu depoya veya başka bir sunucuya gitmez. Kullanım ücretleri API hesabınıza yansır.
 
 ## GitHub Pages'e yayınlama
 
@@ -53,10 +65,10 @@ Ardından tarayıcıda `http://localhost:8000` adresini açın.
 - **Ülke ve il/eyalet sınırları:** [Natural Earth](https://www.naturalearthdata.com/) — kamu malı.
 - **İlçe sınırları:** [geoBoundaries](https://www.geoboundaries.org/) (wmgeolab/geoBoundaries) — CC BY 4.0. Runfola ve diğ. (2020), *geoBoundaries: A global database of political administrative boundaries*, PLoS ONE 15(4).
 - **Parti logoları ve lider fotoğrafları:** Oyun sırasında Wikipedia / Wikimedia Commons'tan canlı olarak çekilir; her görselin lisansı kendi sayfasında yer alır. Depoda görsel barındırılmaz.
-- **Bayraklar:** flagcdn.com.
+- **Bayraklar:** flagcdn.com (`js/data/flags.js` içinde gömülü, tek dosya).
 - **Yazı tipleri:** Old Standard TT ve IBM Plex (SIL Open Font License). Lisans metinleri `assets/fonts/` klasöründe.
 - **Demografi:** TÜİK, Destatis, ONS, ABD Nüfus Bürosu ve Pew Research verilerine dayanan yaklaşık tahminlerdir.
 
 ## Uyarı
 
-Bu oyun kurgusal bir simülasyondur. Gerçek kişiler ve partiler yer alır, ancak oyunda yaşanan olaylar, açıklamalar ve sonuçlar gerçek değildir. Anketler, sandalye dağılımları ve lider bilgileri yaklaşık 2026 ortası verileridir ve güncelliğini yitirebilir. Hepsi `js/data/*.js` dosyalarından kolayca düzenlenebilir.
+Bu oyun kurgusal bir simülasyondur. Gerçek kişiler ve partiler yer alır, ancak oyunda yaşanan olaylar, açıklamalar ve sonuçlar gerçek değildir. Anketler ve sandalye dağılımları yaklaşık 2026 ortası, yabancı lider listesi Aralık 2026 verileridir ve güncelliğini yitirebilir. Hepsi `js/data/*.js` dosyalarından kolayca düzenlenebilir.
